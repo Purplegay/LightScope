@@ -54,11 +54,11 @@ if(live){
  for(const test of [result.l,result.single,result.pair]){
    assert.ok(test.clean&&test.applied&&test.restored&&test.result,test.message);
    const {source,baseline,rounds,confidence}=test.result;
-   assert.equal(rounds.length,4);
+   assert.equal(rounds.length,test===result.l?10:4);
    assert.ok(rounds.every((r,i)=>r.kept<=(i?rounds[i-1].kept:baseline)));
    console.log(JSON.stringify({source,baseline,rounds,confidence,seconds:test.seconds}));
  }
- assert.deepEqual(result.l.steps,[0,1,2,3,4,5,6,7,8,9,10]);
+ assert.deepEqual(result.l.steps,Array.from({length:23},(_,i)=>i));
  for(const t of [result.single,result.pair])assert.deepEqual(t.steps,[0,1,2,3,4,5,6,7,8]);
  console.log('PASS lighting and color progress stages and completion');
  assert.match(result.l.result.source,/3D 影棚/);
@@ -92,7 +92,7 @@ if(live){
  console.log('PASS folded cloth and wall, floor return, ten lamps, shared studio render and separate head, rim and backdrop lighting');
  console.log('PASS three head axes, shaped projection, dock and reset');
  assert.equal(result.single.result.confidence,'低');
- assert.equal(result.calls,12);
+ assert.equal(result.calls,18);
  assert.deepEqual(errors,[]);
  console.log('PASS live vision rounds, rendering, apply and undo');
  return;

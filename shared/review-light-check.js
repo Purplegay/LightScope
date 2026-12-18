@@ -51,6 +51,29 @@
      throw Error('Model lamp or search direction parsing');
    const wash={...lamp,role:'背景',angle:136};
    const start=score([lamp,wash]);
+   if(reviewFit.rounds(true)!==10||reviewFit.rounds(false)!==4)throw Error('Unexpected review length');
+   const focus=new Set();
+   for(let i=0;i<10;i++){
+     const text=lightingSearch.prompt({...start,cells:[[0,0,0]]},i,[],[],[]);
+     focus.add(text.split('轮，')[1]?.split('\n')[0]);
+     if(!text.includes('第'+(i+1)+'轮')||/undefined|NaN/.test(text)||!(lightingSearch.passes[i].scale>0))
+       throw Error('Invalid lighting pass '+i);
+   }
+   if(focus.size!==10)throw Error('Repeated lighting focus');
+   // A gain is only possible if two EVs change together at fixed total power.
+   const pairCost=plan=>{
+     const power=plan.reduce((sum,l)=>sum+2**l.ev,0);
+     return {plan,error:Math.abs(plan[0].ev+.9)+10*Math.abs(power-1)};
+   };
+   const fixed=pairCost([lamp,wash]);
+   const exchange=await lightingSearch.coupled(fixed,[],pairCost,()=>true,async()=>{},4);
+   const blocked=await lightingSearch.coupled(fixed,[],pairCost,()=>false,async()=>{},4);
+   if(exchange.best.error>=fixed.error||exchange.trial?.name!=='双灯光比'||blocked.best!==fixed||
+     fixed.plan.some(l=>l.ev!==-1)||exchange.best.plan.length!==2)throw Error('Power exchange or guard');
+   const near=await lightingSearch.coupled(score([lamp]),[],score,()=>true,async()=>{},9);
+   if(!near.trial||near.best.plan[0].dist<=lightDistance(lamp,0)||near.best.error>=1)
+     throw Error('Single light distance compensation');
+
    const check=(data,guard=()=>true,locked=false)=>lightingSearch.propose(JSON.stringify(data),start,
      plan=>({...score(plan),error:plan.length===1?0:score(plan).error}),null,null,guard,async()=>{},locked,2);
    const mixed=await check({subject:'人物染光',lamp:1,secondLamp:2,search:['明暗','墙面']});

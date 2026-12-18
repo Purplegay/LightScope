@@ -123,7 +123,7 @@ const deepReview=(()=>{
    s.started=true;
    if(fitting||!staged){s.result=null;s.control=null}
    const task=job={state:s,automatic,abort,fitting,queued:fitting&&!numerical,
-     started:performance.now(),step:0,total:fitting?3:1+reviewFit.rounds*2+(staged?2:0)};
+     started:performance.now(),step:0,total:fitting?3:1+reviewFit.rounds(light)*2+(staged?2:0)};
    s.message=fitting?'准备多方案拟合…':prior?'沿用拟合结果 · 误差 '+prior.best.error.toFixed(2)+'，检查本地模型…':'检查本地视觉模型…';
    const timer=task.timer=setInterval(()=>{
      const clock=$('deepReview')?.querySelector('.reviewElapsed');
@@ -266,7 +266,7 @@ const deepReview=(()=>{
    const fitting=running&&job.fitting,queued=fitting&&job.queued;
    const label=light?'单图灯阵':s.ref?'A → B 仿色':'单图仿色';
    const selected=running||r;
-   const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再用本机模型复核四轮，优先核对人物染光和背景装饰':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
+   const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再用本机模型复核十轮，优先核对人物染光和背景装饰':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
    const btn=(id,text,on=false,disabled=false)=>'<button data-review="'+id+'" aria-pressed="'+!!on+'" '+(disabled?'disabled':'')+'>'+text+'</button>';
    let html='<div class="reviewTabs">'+btn('quick','快速分析',!selected)+
      (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':'多方案拟合',fitting||r&&s.numerical,!!job||!!s.applied):'')+
@@ -295,7 +295,7 @@ const deepReview=(()=>{
        (r.comparison?'<details open><summary>独立拟合 · 综合误差越低越好</summary><div class="reviewImages">'+
          r.comparison.map(q=>'<figure><canvas></canvas><figcaption>'+q.name+' · '+q.count+'盏<br>'+dp(q.initial)+' → '+dp(q.error)+'<br>网格 '+dp(q.globalError)+(q.faceGap!=null?'<br>脸部亮度差 '+dp(q.faceGap):'')+(q.eligible?'':q.faceRejected?'<br>面部受光偏离':'<br>缺少已识别光源')+'</figcaption></figure>').join('')+
          '</div><p>从「'+r.modelFit.origin+'」继续调灯。各方案先固定灯数，分别调整灯位、方向、距离和功率。</p></details>':'')+
-       (r.modelFit?.requested?'<div class="reviewDiff"><b>接续拟合 '+dp(r.modelFit.control)+' → 四轮复核 '+dp(r.modelFit.withModel)+'</b><br>网格误差 '+dp(r.modelFit.controlGrid)+' / '+dp(r.modelFit.modelGrid)+'<br>'+
+       (r.modelFit?.requested?'<div class="reviewDiff"><b>接续拟合 '+dp(r.modelFit.control)+' → 十轮复核 '+dp(r.modelFit.withModel)+'</b><br>网格误差 '+dp(r.modelFit.controlGrid)+' / '+dp(r.modelFit.modelGrid)+'<br>'+
          (r.modelFit.gain>=.005?'复核后误差额外降低 '+dp(r.modelFit.gain):r.modelFit.gain>0?'复核改善不足 0.01。':'复核未带来额外改善，保留数值拟合结果。')+'</div>':'')+
        (light?receiverTable(r)+lightingDetail(r,s,btn):'')+
        (light?'<p>'+r.renderer+' · 背光照头肩，轮廓光照侧缘，背景灯照幕布。</p>'+changeList(r.changes):localTable(r))+
@@ -307,7 +307,7 @@ const deepReview=(()=>{
          (row.delta?'模型建议量（从暗到亮）<br>亮度 '+row.delta.tone.join(' / ')+'<br>红 '+row.delta.red.join(' / ')+'　蓝 '+row.delta.blue.join(' / ')+'<br>':'')+
          (row.probes?'首次 '+dp(row.proposal)+' · 保留 '+dp(row.kept)+' · 拦下 '+row.blocked+' 次退步<br>':'')+
          escHtml(row.reason)+(r.notes[i]?'<br>模型依据 · '+escHtml(r.notes[i]):'')+'</p>':
-         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.subject?'模型判断 · '+escHtml(row.subject)+'<br>':'')+(row.trials?.some(t=>t.name)?row.trials.map(t=>(t.independent?'补试 ':'')+'#'+t.lamp+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的模型方向。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
+         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.subject?'模型判断 · '+escHtml(row.subject)+'<br>':'')+(row.trials?.some(t=>t.name)?row.trials.map(t=>(t.independent?'补试 ':'')+'#'+t.lamp+(t.secondLamp&&t.secondLamp!==t.lamp?' 和 #'+t.secondLamp:'')+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的模型方向。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
        '<p>'+escHtml(info)+'</p></details><p>'+escHtml(r.explain)+'</p>'+
        (s.applied?btn('quick','撤回复核，恢复应用前参数'):btn('apply',light?'应用到灯阵':'应用到 ACR 面板',true,!!job));
    }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Review on bounded sRGB previews. Metrics compare observable features, not camera settings.
 const reviewFit=(()=>{
- const rounds=4;
+ const rounds=light=>light?lightingSearch.passes.length:4;
  function resize(img,rect,limit){
    const [l,t,r,b]=rect||[0,0,img.width,img.height],s=Math.min(1,limit/Math.max(r-l,b-t));
    const src=imageCanvas(img),c=document.createElement('canvas');
@@ -484,6 +484,7 @@ const reviewFit=(()=>{
      prior=await run({light,source,rect,initial,progress,signal});
      signal.throwIfAborted();
    }
+   const count=rounds(light);
    const single=!light&&!ref;
    const targetRect=ref?colorTransfer.area(ref,null,refCrop):rect;
    const sourceRect=ref?colorTransfer.area(source,rect,sourceCrop):rect;
@@ -672,14 +673,14 @@ const reviewFit=(()=>{
        }
        modelFit={origin,requested:false,automatic:best.error,accepted:0,detailFit};
      }
-     if(ask)for(let i=0;i<rounds;i++){
-       screen=await lightingSearch.probe(best,evaluate,tint,preserves,pause,[1,.75,.5,.35][i]);
-       progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+rounds,rows,1+2*i);
+     if(ask)for(let i=0;i<count;i++){
+       screen=await lightingSearch.probe(best,evaluate,tint,preserves,pause,lightingSearch.passes[i].scale);
+       progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+count,rows,1+2*i);
        const feedback=rows.slice(-3);
        const prompt=lightingSearch.prompt(best,i,comparison,feedback,screen.picks,hints,limitWash);
        const raw=await ask(prompt,joinImages(target,best.image),signal);
        signal.throwIfAborted();
-       progress('模型方向试算 · '+(i+1)+' / '+rounds,rows,2+2*i);
+       progress('模型方向试算 · '+(i+1)+' / '+count,rows,2+2*i);
        await pause();
        const p=await lightingSearch.propose(raw,best,evaluate,parse,tint,preserves,pause,locked,i);
        const previous=best;
@@ -695,6 +696,12 @@ const reviewFit=(()=>{
          p.count+=trial.count;
          if(trial.winner&&trial.winner.error<measured.error)measured=trial.winner;
        }
+       if(i>=4){
+         const joint=await lightingSearch.coupled(previous,screen.picks,evaluate,preserves,pause,i);
+         p.count+=joint.count;
+         if(joint.trial)p.trials.push(joint.trial);
+         if(joint.best.error<measured.error&&preserves(joint.best,best))measured=joint.best;
+       }
        if(measured.error<best.error-.001&&preserves(measured,best))best=measured;
        const guided=accepted&&best===p.winner;
        if(guided)modelFit.accepted++;
@@ -704,16 +711,16 @@ const reviewFit=(()=>{
        notes.push(p.note);
      }
      modelFit.proposed=best.error;
-   }else for(let i=0;i<rounds;i++){
+   }else for(let i=0;i<count;i++){
      signal.throwIfAborted();
-     progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+rounds,rows,1+2*i);
-     const focus=light?['光向','人物染色','阴影和背景','局部灯色']:['整体明暗','肤色与中间调','暗部与高光过渡','局部残余色偏'];
-     const prompt='第'+(i+1)+'轮，重点校正'+focus[i]+'。'+(proofInput?palettePrompt(goal,best,rows.at(-1)):message(light,i,goal,best,single));
+     progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+count,rows,1+2*i);
+     const focus=light?lightingSearch.passes[i].focus:['整体明暗','肤色与中间调','暗部与高光过渡','局部残余色偏'][i];
+     const prompt='第'+(i+1)+'轮，重点校正'+focus+'。'+(proofInput?palettePrompt(goal,best,rows.at(-1)):message(light,i,goal,best,single));
      const response=await ask(prompt,joinImages(target,(!light&&!i&&!proofInput)?input:best.image),signal);
      signal.throwIfAborted();
-     const step=[1,.5,.25,.125][i];
+     const step=light&&i>=4?lightingSearch.passes[i].scale*.25:[1,.5,.25,.125][i];
      if(proofInput){
-       progress('复核曲线与局部色差 · '+(i+1)+' / '+rounds,rows,2+2*i);
+       progress('复核曲线与局部色差 · '+(i+1)+' / '+count,rows,2+2*i);
        const delta=curveReply(response);
        const previous=await optimize(evaluate(best.plan),false,step,evaluate,hints,colors,signal);
        let control=verified(previous.plan);
@@ -734,7 +741,7 @@ const reviewFit=(()=>{
      const proposed=parse(response,best.plan,light);
      const candidate=evaluate(proposed.plan);
      notes.push(proposed.note);
-     progress('渲染并校正 · '+(i+1)+' / '+rounds,rows,2+2*i);
+     progress('渲染并校正 · '+(i+1)+' / '+count,rows,2+2*i);
      await new Promise(r=>setTimeout(r,25));
      signal.throwIfAborted();
      const previous=await optimize(best,light,step,evaluate,hints,colors,signal);
@@ -758,7 +765,7 @@ const reviewFit=(()=>{
      const regional=view?reviewSurface.regions(surface,view,sample):null;
      const sameMode=stage=>stage&&({...stage,render:plan=>stage.render(plan,reflect)});
      const polish=(base,report)=>refineLighting({base,stage:sameMode(camera),evaluate,hints,signal,
-       progress:(text,data,step)=>report(text,data,step+(ask?rounds*2-4:0)),view:sameMode(view),measure:regional,tint});
+       progress:(text,data,step)=>report(text,data,step+(ask?count*2-4:0)),view:sameMode(view),measure:regional,tint});
      tuning=await polish(best,progress);
      // Reuse the completed control, including its regional and aim refinement.
      const control=prior?.tuning??tuning;

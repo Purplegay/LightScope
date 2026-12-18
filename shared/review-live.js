@@ -12,7 +12,7 @@ const test=async light=>{
    const bar=$('deepReview')?.querySelector('[role=progressbar]');
    if(!bar)return;
    const value=Number(bar.getAttribute('aria-valuenow'));
-   const valid=bar.children.length===(light?11:9)&&bar.querySelectorAll('.done').length===value&&
+   const valid=bar.children.length===(light?23:9)&&bar.querySelectorAll('.done').length===value&&
      bar.children[value]?.classList.contains('active')&&bar.getBoundingClientRect().height>0;
    if(steps.at(-1)!==value)steps.push(valid?value:-1);
  });
