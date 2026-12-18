@@ -160,7 +160,7 @@ const reviewFit=(()=>{
    });
    return mask;
  }
- function preserves(next,base){return !(base.covered&~next.covered)&&!next.unsupportedWash&&colorReview.preserves(next,base)}
+ function preserves(next,base){return !(base.covered&~next.covered)&&!next.unsupportedWash&&portraitFit.preserves(next,base)&&colorReview.preserves(next,base)}
  async function editLights(best,step,evaluate,hints,pause,locked){
    function offer(plan){
      const trial=evaluate(plan);
@@ -199,7 +199,7 @@ const reviewFit=(()=>{
      for(const ev of [-2,-1,0,1]){
        const extra={...p,...meta,ev,modifier,soft,spread,layer:p.role==='背景'?'背景':'主体'};
        const trial=evaluate([...base,extra]);
-       if(trial.error<best.error-.025&&trial.error<evaluateBase-.22)best=trial;
+       if(trial.error<best.error-.025&&trial.error<evaluateBase-.22&&preserves(trial,best))best=trial;
      }
    }
    return best;
@@ -404,6 +404,8 @@ const reviewFit=(()=>{
    const sharedReturn=choices?.prefer;
    const aligned=!!(projected&&view&&sharedReturn);
    const camera=aligned?view:stage;
+   const meter=current&&camera&&portrait?portraitFit.create({photo,rect,mask:portrait.segMasks(),
+     report:portrait.report(),reading:portrait.faceReading(),camera,aligned,w:small.width,h:small.height}):null;
    const hints=sharedReturn?[]:observed;
    const localErrors=choices?floorLight.localErrors(choices.regions,sample):null;
    const zones=stage?studioTargets(stage,hints):castTargets(sample,hints.filter(h=>Number.isFinite(h.hue)));
@@ -437,6 +439,10 @@ const reviewFit=(()=>{
        const cast=colorAngleDeg(expected,lampColor(plan[0]));
        result.error+=.22*cast+6*(plan.length-1);
      }
+     if(meter){
+       result.portrait=meter.score(image);
+       result.error+=result.portrait.penalty;
+     }
      colors?.assess(plan,result);
      if(light)result.hint+='，分区证据 '+hints.map(h=>h.role+h.angle+'° '+lightColorMeta(h.linRgb).hex).join('、');
      const unsupportedWash=limitWash&&washes(plan)>Math.max(washes(initial),backdrop.lights.length);
@@ -459,12 +465,15 @@ const reviewFit=(()=>{
        signal.throwIfAborted();
        for(const dy of [-12,-6,0,6,12]){
          const trial=evaluate([{...key,headPitch:key.headPitch+dp,headYaw:key.headYaw+dy}]);
-         if(trial.error<best.error)best=trial;
+         if(trial.error<best.error&&preserves(trial,best))best=trial;
        }
        await new Promise(resolve=>setTimeout(resolve,0));
      }
    }
-   if(!prior&&aligned)best=await fitBounce(best,choices.bounce[0],evaluate,signal);
+   if(!prior&&aligned){
+     const trial=await fitBounce(best,choices.bounce[0],evaluate,signal);
+     if(preserves(trial,best))best=trial;
+   }
    const floorCandidate=sharedReturn&&best!==first?best:null;
    let modelFit;
    if(stage){
@@ -480,6 +489,11 @@ const reviewFit=(()=>{
          continuedFrom:best.error,accepted:0};
      }else{
        const seeds=lightingSearch.families(starting,choices,locked,reflect);
+       if(meter&&!sharedReturn){
+         const key=starting[0];
+         const aim={...key,aimY:1.56,headPitch:0,headYaw:0};
+         seeds.push({name:'人像优先',plan:[aim,...starting.slice(1)],on:reflect});
+       }
        comparison=[];
        let origin='起始灯阵';
        for(const [i,seed] of seeds.entries()){
@@ -492,7 +506,7 @@ const reviewFit=(()=>{
          }else if(test===best||test.error===best.error&&seed.plan===starting)origin=seed.name;
          const {globalError,zoneError,localErrorsByArea,error,image}=test;
          comparison.push({name:seed.name,count:test.plan.length,reflect:test.reflect,initial:fitted.first.error,
-           globalError,zoneError,localErrorsByArea,error,image,eligible:allowed,probes:fitted.probes});
+           globalError,zoneError,localErrorsByArea,error,image,eligible:allowed,faceGap:test.portrait?.gap,faceRejected:!portraitFit.preserves(test,first),probes:fitted.probes});
        }
        reflect=best.reflect;
        for(const step of [1,.5]){
@@ -502,6 +516,23 @@ const reviewFit=(()=>{
        for(const scale of [1,.5]){
          screen=await lightingSearch.probe(best,evaluate,tint,preserves,pause,scale);
          best=screen.best;
+       }
+       // Pitch and power are coupled on a small target. Sweep both before
+       // handing the numerical result to the model, without adding a lamp.
+       if(meter&&!sharedReturn){
+         progress('校准人像受光',null,0);
+         for(const step of [1,.35]){
+           const base=best.plan,key=base[0];
+           for(const pitch of [-8,-4,0,4,8]){
+             await pause();
+             for(const ev of [-.8,-.4,0,.4,.8]){
+               const lamp={...key,headPitch:round(clamp(headAngle(key,'headPitch')+pitch*step,-65,65)),
+                 ev:+clamp(key.ev+ev*step,-5,2).toFixed(2)};
+               const next=evaluate([lamp,...base.slice(1)]);
+               if(next.error<best.error-.001&&preserves(next,best))best=next;
+             }
+           }
+         }
        }
        modelFit={origin,requested:false,automatic:best.error,accepted:0};
      }
@@ -587,7 +618,9 @@ const reviewFit=(()=>{
    const explain=single?'单张成片缺少真实底片，可信度上限为低。':
      light?'单张成片无法确定真实灯数、灯位或灯色。可信度只反映预览与目标的匹配程度。':limited?'有效对比、样本或拟合程度有限。':'由亮度范围、溢出比例和渲染残差估计，不代表参数命中概率。';
    if(!light)best.plan.label=single?'单图仿色 · 假设底片':'深度仿色 · A → B';
-   return {first,best,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
+   const analysis=ask?(light?photographer.lighting(goal,best,{sharedReturn,limitWash,aligned}):
+     photographer.color(goal,measure(best.image),best,single)):undefined;
+   return {analysis,first,best,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
    }
  }
  return {run,neutral,resize,parse,measure,residual};

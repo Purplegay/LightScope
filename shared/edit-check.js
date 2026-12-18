@@ -17,6 +17,22 @@
  if(studio3d?.available()){
    // Hold exposure, lamps and camera fixed. Only the wall material changes.
    const key={role:'主灯',angle:18,height:22,ev:-1,hex:'#FFFFFF',modifier:'八角柔光箱'};
+   // Deliberately miss a bright face, then retarget the same key. Verify
+   // the real camera projection and the two-sided veto with rendered images.
+   const faceStage=await studio3d.openReview(96,96,false,null,null,null);
+   try{
+     const img=new ImageData(96,96);img.data.fill(215);
+     const meter=portraitFit.create({photo:prepare(img),camera:faceStage,w:96,h:96,
+       report:{manual:true,points:[[32,28],[64,28],[48,45]]},reading:{span:32,
+         shades:[{name:'颧骨',a:[30,38],b:[66,38]},{name:'额头',a:[37,19],b:[59,19]}]}});
+     const evaluate=plan=>{
+       const portrait=meter.score(faceStage.render(plan,false));
+       return {portrait,plan,error:portrait.penalty};
+     };
+     const dark=evaluate([{...key,headPitch:-55,ev:-5}]);
+     const fit=await lightingSearch.fit({plan:[{...key,aimY:1.56}],on:false},evaluate,portraitFit.preserves,async()=>{});
+     check(dark.portrait.gap>75&&fit.best.portrait.gap<22&&!portraitFit.preserves(dark,fit.best),'portrait priority recovery');
+   }finally{faceStage.close()}
    async function renderWall(paint){
      const stage=await studio3d.openReview(96,96,false,null,null,{paint,wall:[]});
      try{

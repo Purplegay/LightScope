@@ -115,11 +115,13 @@ const lightingSearch=(()=>{
      '已经各自拟合的方案和误差 '+ranking.map(r=>r.name+' '+r.error.toFixed(1)).join('，'),
      '灯序号、角色、色值、EV、水平角、仰角、灯头左右、俯仰、灯距米、目标高度米 '+JSON.stringify(lamps),
      '目标减渲染，正值需要增加。4乘4按行排列，每格[相对亮度,红减绿,蓝减绿] '+JSON.stringify(cells),
+     best.portrait?'人像优先。画面各部位亮度[部位,原片,渲染] '+JSON.stringify(best.portrait.parts.map(p=>[p.name,round(p.target),round(p.rendered)]))+'。保留原有阴影和光向，避免误提亮暗脸或压暗亮脸。':'',
      deficits?'区域亮度差 '+deficits.join('，')+'。地面亮斑可同时给衣摆和墙面回光，俯仰为负表示向下。':'保持有证据的独立光源，暗侧补光注意避免改变主光方向。',
      '试灯结果，每行是[试验编号,灯序号,参数,增量,实际亮度变化,综合误差]。亮度变化按'+(deficits?'衣摆、暗褶、地面、对墙':'画面从左到右四列')+'排列。分数越低越好。'+JSON.stringify(picks.map((q,j)=>[j+1,q.i+1,q.key,+q.delta[q.key].toFixed(3),q.changes.map(v=>+v.toFixed(1)),+q.error.toFixed(2)])),
      pass?'第二轮。上轮 '+notes+'。本轮已重新试灯，按新编号选取。':'第一轮。先看哪些方向能减少主要偏差，再选能抵消其副作用的方向。',
-     '请从明暗、光斑、褶皱、色差、墙面、轮廓六项中选两项。明暗调功率和距离，光斑调落点，褶皱调入射角与阴影，色差调RGB和功率，墙面调背景受光，轮廓调边缘光。根据照片和试灯变化选最有把握进一步降低误差的方向，第二轮优先选择未试过的方向。',
-     '仅输出 JSON 对象。lamp 字段填写最需要调整的灯序号，search 字段填写由两个不同的上述中文选项组成的字符串数组，evidence 字段用一句话说明选择理由。'
+     '请从可用方向中选两项。明暗调功率和距离，光斑调落点，褶皱调入射角与阴影，色差调RGB和功率，墙面调背景受光，轮廓调边缘光。根据照片和试灯变化选最有把握进一步降低误差的方向，第二轮优先选择未试过的方向。',
+     best.portrait?'另可选择“人像”调面部受光。优先修正偏差最大的五官，选能照到该部位的灯。':'',
+     '仅输出 JSON 对象。lamp 为单个整数，search 为两个不同的两字选项名，evidence 用一句话说明理由。格式示例 {"lamp":1,"search":["明暗","光斑"],"evidence":"依据目标与试灯读数说明"}'
    ].join('\n');
  }
  const ranges={
@@ -144,6 +146,7 @@ const lightingSearch=(()=>{
    return plan;
  }
  const directions={
+   '人像':{aimY:.22,headPitch:5,height:6,angle:9,ev:.28},
    '明暗':{ev:.25,dist:.18,height:4,headPitch:3},
    '光斑':{angle:5,headYaw:4,headPitch:3,dist:.16},
    '褶皱':{height:6,headPitch:4,headYaw:3,angle:4,ev:.14},
@@ -202,8 +205,16 @@ const lightingSearch=(()=>{
      if(!winner||q.error<winner.error)winner=q;
      return q;
    }
-   const selected=Array.isArray(obj?.search)?obj.search.map(v=>typeof v==='string'?v.trim():v):[];
-   const id=obj?.lamp??1;
+   // Local 7B sometimes returns a singleton array and copies the full
+   // option caption from the prompt. Reject ambiguous lamp lists.
+   const captions={'明暗调功率和距离':'明暗','光斑调落点':'光斑','褶皱调入射角与阴影':'褶皱',
+     '色差调RGB和功率':'色差','墙面调背景受光':'墙面','轮廓调边缘光':'轮廓','人像调面部受光':'人像'};
+   const selected=Array.isArray(obj?.search)?obj.search.map(v=>{
+     const s=typeof v==='string'?v.trim():'';
+     return Object.hasOwn(captions,s)?captions[s]:s;
+   }).filter(s=>s!=='人像'||base.portrait):[];
+   const value=obj?.lamp??1;
+   const id=Array.isArray(value)&&value.length===1?value[0]:value;
    const lamp=typeof id==='string'&&/^#?\d{1,2}$/.test(id.trim())?Number(id.trim().replace('#','')):id;
    if(Number.isInteger(lamp)&&base.plan[lamp-1]){
      for(const name of [...new Set(selected)].filter(v=>typeof v==='string'&&Object.hasOwn(directions,v)).slice(0,2)){

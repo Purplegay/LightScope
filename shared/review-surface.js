@@ -31,7 +31,7 @@ async function focusLighting({start,reference,impact,anchor,evaluate,surfaceScor
    if((start.covered&~fit.covered)||fit.error>search.fit.error+2)return;
    const detail=surfaceScore(plan),candidate={fit,detail};
    if(penalty(candidate,strict)<penalty(search,strict))search=candidate;
-   if(fit.error>=chosen.fit.error-.001||fit.zoneError>start.zoneError)return;
+   if(!portraitFit.preserves(fit,chosen.fit)||fit.error>=chosen.fit.error-.001||fit.zoneError>start.zoneError)return;
    if(detail&&detail.rows.some((q,j)=>q.error>reference.rows[j].error))return;
    const changes=contributions(fit);
    if(changes.some((v,j)=>impact[j]>1&&v<Math.max(impact[j]*.95,anchor[j]*.9)))return;
@@ -115,7 +115,7 @@ async function refineLighting({base,stage,evaluate,hints,signal,progress,view,me
  let winner=base,detail=original,impact=anchor,probes=0;
 
  function examine(candidate){
-   if(candidate.error>=winner.error-.001||candidate.zoneError>base.zoneError+.01)return;
+   if(!portraitFit.preserves(candidate,winner)||candidate.error>=winner.error-.001||candidate.zoneError>base.zoneError+.01)return;
    const test=surfaceScore(candidate.plan);
    if(test){
      if(test.error>original.error)return;
@@ -159,7 +159,7 @@ async function refineLighting({base,stage,evaluate,hints,signal,progress,view,me
            const plan=current.plan.slice();
            plan[i]={...plan[i],[k]:value};
            const trial=evaluate(plan);probes++;
-           if(trial.error<current.error-.001&&trial.zoneError<=base.zoneError&&!(base.covered&~trial.covered)){
+           if(portraitFit.preserves(trial,current)&&trial.error<current.error-.001&&trial.zoneError<=base.zoneError&&!(base.covered&~trial.covered)){
              current=trial;examine(trial);
            }
          }

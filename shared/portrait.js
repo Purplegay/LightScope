@@ -309,6 +309,25 @@
        const classes=seg.categoryMask.getAsUint8Array().slice();
        const masks=seg.confidenceMasks.map(m=>Uint8ClampedArray.from(m.getAsFloat32Array(),v=>v*255));
        const result={type,faces,faces3d,contours,triangles,exclude,rect,w:seg.categoryMask.width,h:seg.categoryMask.height,masks,classes};
+       if(!faces.length){
+         const c=portraitFit.cluster(result);
+         if(c){
+           const x0=Math.max(l,round(c.x-1.25*c.size)),x1=Math.min(r,round(c.x+1.25*c.size));
+           const y0=Math.max(t,round(c.y-1.4*c.size)),y1=Math.min(b,round(c.y+1.1*c.size));
+           const zoom=crop([x0,y0,x1,y1],768),dx=x1-x0,dy=y1-y0;
+           try{
+             for(const f of face.detect(zoom).faceLandmarks){
+               if(f.length<478)continue;
+               const pts2d=f.map(p=>[clamp(round(x0+p.x*dx),l,r-1),clamp(round(y0+p.y*dy),t,b-1)]);
+               const width=span({pts2d});
+               if(width<.18*c.size||width>.95*c.size||Math.hypot(pts2d[1][0]-c.x,pts2d[1][1]-c.y)>.52*c.size)continue;
+               faces.push(pts2d);
+               faces3d.push(f.map(p=>[(x0-l+p.x*dx)/(r-l),(y0-t+p.y*dy)/(b-t),p.z*dx/(r-l)]));
+               result.retried=true;break;
+             }
+           }catch(err){console.warn('Local face retry',err)}finally{zoom.width=1}
+         }
+       }
        result.regions=measureMask(result);
        if(!box)segments.set(photo.image,result);
        colorTransfer.rememberSkin(photo.image,result);
@@ -410,7 +429,7 @@
    const [l,t,r,b]=a.result.rect;
    if(p[0]<l||p[1]<t||p[0]>=r||p[1]>=b){toast('请在当前分析范围内定位');return}
    a.points[marker]=p;
-   a.manual=true;marker=-1;a.reading=readFace(a.points,a.shLight);refresh();
+   deepReview.invalidateLighting();a.manual=true;marker=-1;a.reading=readFace(a.points,a.shLight);refresh();
  }
  const act=(text,key,on=false)=>htmlBtn(text,'ai-'+key,on);
  const dir=x=>x<0?'画面左':x>0?'画面右':'未定';
@@ -492,6 +511,7 @@
      const pair=a.reading.shades[+k.slice(4)];ab=currentStudy().ab=[pair.a,pair.b];change(0);return;
    }
    mode='定位';
+   if(k.startsWith('face')||k==='reset')deepReview.invalidateLighting();
    if(k.startsWith('face'))pickFace(+k.slice(4));
    if(k==='reset')pickFace(a.face);
    if(k.startsWith('point'))marker=marker===+k.slice(5)?-1:+k.slice(5);
@@ -505,7 +525,7 @@
    const a=state();if(!a?.result)return undefined;
    const {faces,type,regions,rect}=a.result;
    return {models:'MediaPipe Face Landmarker + Selfie Multiclass',type,rect,regions,faces:faces.length,
-     landmarks:faces[a.face]?.length||0,selected:faces.length?a.face+1:null,points:a.points,manual:a.manual,
+     landmarks:faces[a.face]?.length||0,selected:faces.length?a.face+1:null,points:a.points,manual:a.manual,retried:!!a.result.retried,
      lighting:a.reading,shLight:a.shLight?{source:a.shLight.source,fit:a.shLight.fit,rgbMode:a.shLight.rgbMode,lights:a.shLight.lights.map(({role,angle,height,ev,hex,label,isRgb})=>({role,angle,height,ev,hex,label,isRgb})),ambient:a.shLight.ambient?.hex}:null,
      mask:labels[a.mask]};
  }

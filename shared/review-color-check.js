@@ -17,6 +17,7 @@
  const reply=JSON.stringify({basic:[0,0,0,0,0,0,0,-80],grades:[[0,0],[0,0],[45,25]]});
  const run=async(source,ref)=>{
    const r=await reviewFit.run({source,ref,initial,light:false,progress:()=>{},ask:async()=>reply,signal:new AbortController().signal});
+   if(!r.analysis?.includes(ref?'参考图 B':'成片')||r.analysis.includes('主灯'))throw Error('Missing colour interpretation');
    const pixels=renderAcr(ref?source:reviewFit.neutral(source),r.best.plan,'all').data;
    const at=(x,y)=>Array.from(pixels.slice(4*(192*y+x),4*(192*y+x)+3));
    return {pink:at(ref?154:37,84),blue:at(ref?19:172,12),warm:at(56,48),white:at(ref?55:136,18),strong:at(ref?130:61,18),scores:[r.first.error,r.best.error],local:r.best.local,curves:r.best.plan.curves,points:r.best.plan.points?.length};

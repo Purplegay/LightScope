@@ -1,4 +1,37 @@
 (async()=>{
+ // Blackout and overfill must fail even if the rest of the frame improves.
+ {
+   const w=96,h=96,rect=[0,0,w,h],camera={foreground:()=>true,projectFace:(x,y)=>[48+50*x,16+50*(1.56-y)]};
+   const solid=v=>{const img=new ImageData(w,h);img.data.fill(v);return img};
+   const mask={w,h,rect,masks:Array.from({length:6},()=>new Uint8Array(w*h))};
+   const make=(v,extra={})=>portraitFit.create({photo:prepare(solid(v)),camera,mask,w,h,rect,...extra});
+   if(make(200))throw Error('Face inferred without any evidence');
+   for(let y=15;y<35;y++)mask.masks[3].fill(225,y*w+30,y*w+49);
+   mask.masks[3][w*95+94]=255;
+   if(make(200,{rect:[55,0,96,96]})||make(200,{camera:{...camera,foreground:()=>false}}))throw Error('Face outside crop or off mannequin');
+   for(const [goal,bad] of [[210,36],[36,210]]){
+     const meter=make(goal),a={portrait:meter.score(solid(goal))},b={portrait:meter.score(solid(bad))};
+     if(a.portrait.error||a.portrait.parts.length!==1||portraitFit.preserves(b,a)||!portraitFit.preserves(a,b))
+       throw Error('Face exposure protection failed');
+   }
+   const manual=make(180,{report:{manual:true,points:[[35,28],[65,28],[50,43]]},
+     reading:{span:30,shades:[{name:'颧骨',a:[34,40],b:[66,40]}]}});
+   const img=solid(180),a={portrait:manual.score(img)};
+   const nose=4*(17*w+48);
+   img.data.fill(0,nose,nose+3);
+   if(a.portrait.parts.length!==3||portraitFit.preserves({portrait:manual.score(img)},a))
+     throw Error('Nose shadow ignored');
+ }
+ // Actual Qwen response shapes, with a single lamp number in brackets.
+ {
+   const lamp={angle:28,height:23,ev:-1,role:'主灯',hex:'#FFFFFF'};
+   const score=plan=>({plan,error:Math.abs(plan[0].ev)});
+   const offer=lampId=>lightingSearch.propose(JSON.stringify({lamp:lampId,search:['明暗调功率和距离','褶皱调入射角与阴影']}),
+     score([lamp]),score,null,null,()=>true,async()=>{},false,0);
+   const good=await offer([1]);
+   if(!good.count||good.trials.length!==2||!good.winner||good.winner.error>=1||(await offer([1,2])).count||(await offer([99])).count)
+     throw Error('Model lamp or search direction parsing');
+ }
  // A smooth floor pool and a lower-facing fold, mirrored and recoloured.
  // Go through automatic selection, never a manual one-light cap.
  for(const sign of [-1,1]){
@@ -109,10 +142,24 @@
  for(let y=20;y<=48;y++)for(let x=47;x<=66;x++)portraitSample.data.set([255,175,216,255],(y*96+x)*4);
  if(edges().length)throw Error('Flat clothing misread as a bright edge');
  const key={role:'主灯',angle:0,height:25,ev:0,hex:'#FFFFFF',modifier:'八角柔光箱',spread:55};
+ {
+   const plan=[{...key,angle:-135}];
+   const portrait={target:140,rendered:140,gap:0,parts:[
+     {name:'左颧骨',target:180,rendered:180},{name:'右颧骨',target:170,rendered:170},
+     {name:'鼻尖',target:70,rendered:135}]};
+   const scene={side:54};
+   const face=photographer.lighting(scene,{plan,portrait},{});
+   if(!face.includes('左后方')||!face.includes('鼻尖')||!face.includes('偏亮')||face.includes('正前'))throw Error('Portrait lighting interpretation');
+   const floor=photographer.lighting(scene,{plan,reflect:true,readings:[{target:92,rendered:50},null,null,{target:80,rendered:80}]},{sharedReturn:true,aligned:true});
+   if(!floor.includes('反射光')||!floor.includes('衣摆偏暗')||floor.includes('鼻尖'))throw Error('Floor interpretation');
+   const wall=photographer.lighting(scene,{plan},{limitWash:true});
+   if(!wall.includes('墙面本身')||wall.includes('颊'))throw Error('Wall interpretation');
+ }
  const green={role:'背景',angle:128,height:20,ev:1,hex:'#22FF44',modifier:'洗墙灯',layer:'背景',spread:55};
  async function checkRig(source,initial){
    const snapshot=JSON.stringify(initial);
    const r=await reviewFit.run({source,initial,light:true,progress:()=>{},ask:async()=>JSON.stringify({lights:initial}),signal:new AbortController().signal});
+   if(!r.analysis||!r.analysis.includes('复拍'))throw Error('Missing lighting analysis');
    if(snapshot!==JSON.stringify(initial)||r.best.error>r.first.error)throw Error('Review regressed');
    return {changes:r.changes,score:[r.first.error,r.best.error],lamps:r.best.plan.map(l=>[l.angle,l.hex])};
  }

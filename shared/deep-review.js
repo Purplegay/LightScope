@@ -107,7 +107,7 @@ const deepReview=(()=>{
    },320);
  }
  function fitKey(){
-   return JSON.stringify([lightingRect(),rigState.lights,rigState.backdrop]);
+   return JSON.stringify([lightingRect(),rigState.lights,rigState.backdrop,portrait?.report()?.points]);
  }
  function reusable(s){
    return s.control&&s.key===fitKey()&&s.surface===rigState.floorSurface&&s.choices===rigState.comparison;
@@ -183,7 +183,8 @@ const deepReview=(()=>{
    const s=states.get(light);
    if(!valid(s)||!s.result)return null;
    const r=s.result;
-   return {model:s.model,applied:!!s.applied,source:r.single?'假设底片':light?r.renderer:'A → B',
+   return {model:s.model,analysis:r.analysis,applied:!!s.applied,source:r.single?'假设底片':light?r.renderer:'A → B',
+     portrait:r.best.portrait?{before:r.first.portrait,after:r.best.portrait}:undefined,
      modelFit:r.modelFit,receivers:r.best.readings?{aligned:r.aligned,initial:r.first.readings,final:r.best.readings,grid:r.best.globalError,mannequin:r.best.mannequin}:undefined,comparison:r.comparison?.map(({image,...scores})=>scores),baseline:r.first.error,final:r.best.error,tuning:r.tuning?.summary,changes:r.changes,local:r.best.local,rounds:r.rows,confidence:r.confidence,evidence:r.proof,limitations:r.explain,observations:r.notes};
  }
  function mount(){
@@ -247,13 +248,25 @@ const deepReview=(()=>{
    }
    return rows.length?'<div class="reviewDiff">'+rows.join('<br>')+'</div>':'';
  }
+ function portraitTable(r){
+   const a=r.first.portrait,b=r.best.portrait;
+   if(!b)return r.comparison?'<p>未可靠定位面部，沿用全图拟合。可在人像测光中标记双眼和鼻尖。</p>':'';
+   const fmt=v=>v.toFixed(1);
+   return '<div class="reviewDiff"><b>人像优先 · '+escHtml(b.label)+'</b><br>面部亮度（0–255） · 原图 '+fmt(b.target)+
+     '<br>起始 '+fmt(a.rendered)+' → 拟合 '+fmt(b.rendered)+
+     '<br>测光点平均绝对误差 '+fmt(a.error)+' → '+fmt(b.error)+
+     (b.gap>22?'<p>面部仍偏'+(b.rendered<b.target?'暗':'亮')+'，请复核灯头落点与人脸定位。</p>':'')+
+     (b.parts.length>1?'<details><summary>查看各部位亮度</summary><table><tr><th>画面</th><th>原图</th><th>起始</th><th>拟合</th></tr>'+
+       b.parts.map((p,i)=>'<tr><td>'+escHtml(p.name)+'</td><td>'+fmt(p.target)+'</td><td>'+fmt(a.parts[i].rendered)+'</td><td>'+fmt(p.rendered)+'</td></tr>').join('')+
+       '</table></details>':'')+'</div>';
+ }
  function update(){
    const root=$('deepReview');if(!root||![6,4].includes(page))return;
    const light=page===6,s=state(light),running=job?.state===s,r=running?null:s.result;
    const fitting=running&&job.fitting,queued=fitting&&job.queued;
    const label=light?'单图灯阵':s.ref?'A → B 仿色':'单图仿色';
    const selected=running||r;
-   const caption=light?(studio3d?.available()?'自动拟合无需 7B。可提前点「深度推理」，拟合完成后再接着优化':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
+   const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再接着优化':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
    const btn=(id,text,on=false,disabled=false)=>'<button data-review="'+id+'" aria-pressed="'+!!on+'" '+(disabled?'disabled':'')+'>'+text+'</button>';
    let html='<div class="reviewTabs">'+btn('quick','快速分析',!selected)+
      (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':'多方案拟合',fitting||r&&s.numerical,!!job||!!s.applied):'')+
@@ -270,10 +283,13 @@ const deepReview=(()=>{
      const info=light?plan.map((l,i)=>'#'+(i+1)+' '+l.role+' '+l.angle+'° / 仰 '+l.height+'° / '+l.ev+' EV · '+l.hex+headAxes.map(([key,label])=>headAngle(l,key)?' · '+label+' '+headAngle(l,key)+'°':'').join('')+(r.tuning?' · 灯距 '+lightDistance(l,i).toFixed(2)+' m · 照射高度 '+lightAim(l).toFixed(2)+' m':'')).join('　'):
        Object.entries(plan.basic).map(([k,v])=>k+' '+v).join('　');
      const names=[light?'目标 A':r.single?'成片 A':'目标 B',light?'起始灯阵':r.single?'模拟底片':'原片 A','复核渲染'];
+     if(r.analysis)html+='<section class="reviewAnalysis" aria-label="摄影师视角">'+
+       '<b>摄影师视角</b><p>'+escHtml(r.analysis)+'</p></section>';
      html+='<div class="reviewImages">'+names.map(n=>'<figure><canvas></canvas><figcaption>'+n+'</figcaption></figure>').join('')+'</div>'+
        '<div class="reviewTop"><b>误差 '+dp(r.first.error)+' → '+dp(r.best.error)+'</b><span>可信度 · '+r.confidence+'</span></div>'+
+       (light?portraitTable(r):'')+
        (r.comparison?'<details open><summary>独立拟合 · 综合误差越低越好</summary><div class="reviewImages">'+
-         r.comparison.map(q=>'<figure><canvas></canvas><figcaption>'+q.name+' · '+q.count+'盏<br>'+dp(q.initial)+' → '+dp(q.error)+'<br>网格 '+dp(q.globalError)+(q.eligible?'':'<br>缺少已识别光源')+'</figcaption></figure>').join('')+
+         r.comparison.map(q=>'<figure><canvas></canvas><figcaption>'+q.name+' · '+q.count+'盏<br>'+dp(q.initial)+' → '+dp(q.error)+'<br>网格 '+dp(q.globalError)+(q.faceGap!=null?'<br>脸部亮度差 '+dp(q.faceGap):'')+(q.eligible?'':q.faceRejected?'<br>面部受光偏离':'<br>缺少已识别光源')+'</figcaption></figure>').join('')+
          '</div><p>从「'+r.modelFit.origin+'」继续调灯。各方案先固定灯数，分别调整灯位、方向、距离和功率。</p></details>':'')+
        (r.modelFit?.requested?'<div class="reviewDiff"><b>接续拟合 '+dp(r.modelFit.control)+' → 模型优化 '+dp(r.modelFit.withModel)+'</b><br>网格误差 '+dp(r.modelFit.controlGrid)+' / '+dp(r.modelFit.modelGrid)+'<br>'+
          (r.modelFit.gain>=.005?'模型引导搜索后误差额外降低 '+dp(r.modelFit.gain):r.modelFit.gain>0?'模型带来的改善不足 0.01。':'模型未带来额外改善，保留数值拟合结果。')+'</div>':'')+
@@ -282,7 +298,7 @@ const deepReview=(()=>{
        '<p>'+(r.improvement<.005?'未测出明显改善，沿用起始方案。':light?'保留有局部依据的彩光，再比较渲染误差。':'先核对局部颜色，再比较整体误差。')+escHtml(r.proof)+'</p>'+
        '<details><summary>查看每轮误差与方案</summary><p>'+(s.numerical?'未调用模型':'本机模型 · '+escHtml(s.model))+'<br>预览采样误差，越低越接近目标。'+
        (light?r.renderer+'，采用中性材质，忽略原图纹理。':'比较亮度、彩度、分段偏色与溢出。')+'</p>'+
-       r.rows.map((row,i)=>'<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.trials?.some(t=>t.name)?row.trials.map(t=>'#'+t.lamp+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的调整方向，沿用原方案。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
+       r.rows.map((row,i)=>'<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.trials?.some(t=>t.name)?row.trials.map(t=>'#'+t.lamp+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的调整方向，沿用原方案。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
        '<p>'+escHtml(info)+'</p></details><p>'+escHtml(r.explain)+'</p>'+
        (s.applied?btn('quick','撤回复核，恢复应用前参数'):btn('apply',light?'应用到灯阵':'应用到 ACR 面板',true,!!job));
    }

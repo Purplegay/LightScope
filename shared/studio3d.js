@@ -531,7 +531,11 @@
      return ctx.getImageData(0,0,w,h);
    }
    function close(){disposeTree(world);r.dispose();r.forceContextLoss()}
-   return {render,close,region,foreground:j=>mask[j]>127};
+   function projectFace(x,y,z){
+     const p=new T.Vector3(x,y,z).project(cam);
+     return [(1+p.x)*w/2,(1-p.y)*h/2];
+   }
+   return {render,close,region,projectFace,foreground:j=>mask[j]>127};
  }
  function buildLightRig(T,L,i,isSel){
    const g=new T.Group();
