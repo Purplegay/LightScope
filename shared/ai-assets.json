@@ -1,0 +1,40 @@
+{
+  "vision.tgz": {
+    "url": "https://registry.npmjs.org/@mediapipe/tasks-vision/-/tasks-vision-0.10.32.tgz",
+    "sha256": "B362A2B56AAFCCE7857047C25DC8FD69612FD8E75018E264717D24290E7815C1"
+  },
+  "face.task": {
+    "model": "人脸定位",
+    "bytes": 3758596,
+    "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+    "sha256": "64184E229B263107BC2B804C6625DB1341FF2BB731874B0BCC2FE6544E0BC9FF"
+  },
+  "segment.tflite": {
+    "model": "人像与皮肤分割",
+    "bytes": 16371837,
+    "url": "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite",
+    "sha256": "C6748B1253A99067EF71F7E26CA71096CD449BAEFA8F101900EA23016507E0E0"
+  },
+  "apache.txt": {
+    "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+    "sha256": "CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30"
+  },
+  "depth-v2-small.onnx": {
+    "model": "单图景深估算",
+    "bytes": 27258801,
+    "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model_quantized.onnx",
+    "sha256": "FCF51F1B230362B28690BB9D1809BF0431F29CAD20534E3F589BD7285547F20D"
+  },
+  "ort-web.tgz": {
+    "url": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
+    "sha256": "BDCCDB9FBB9AB537247C0C734E9B1D2B1B338B4F2A09FAA58F0DC1CFA27C312C"
+  },
+  "three.module.min.js": {
+    "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/build/three.module.min.js",
+    "sha256": "C1157DBB008DB918A784B2AACA98F8E6C41453F203A8BC15C2F21AB5F4C5E98F"
+  },
+  "three.core.min.js": {
+    "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/build/three.core.min.js",
+    "sha256": "A3287536357B580F226FF2522AA3BE77E8F7DA3A3D945543A900C4EC4EACAB80"
+  }
+}

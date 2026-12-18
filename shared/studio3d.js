@@ -1,0 +1,952 @@
+(()=>{
+ // 基于 Three.js 的真实物理光影 3D 影棚引擎：带真实五官起伏的雕塑人像模型、8 种实体控光附件、实时阴影与无影幕布。
+ let THREE=null,loading=null,renderer=null,scene=null,camera=null,hostEl=null;
+ let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
+ let subject=null,subjectData=null;
+ let roomGroup=null,hemiLight=null,outdoorMode=false;
+ const presets={
+   '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
+   'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
+   'top':{yaw:0,pitch:84,dist:5.1,ty:1.0},
+   'front':{yaw:0,pitch:8,dist:3.6,ty:1.25},
+   'side':{yaw:-78,pitch:14,dist:4.1,ty:1.20}
+ };
+ function assetBase(){
+   if(location.protocol==='http:'||location.protocol==='https:')return location.pathname.replace(/\/$/,'')+'/ai/';
+   return null;
+ }
+ function available(){return !!assetBase()}
+
+ async function ensureThree(){
+   if(THREE)return THREE;
+   const base=assetBase();
+   if(!base)throw Error('no-http');
+   if(!loading)loading=import(base+'three.module.min.js').then(m=>{THREE=m;return m});
+   return loading;
+ }
+
+ // 构建带真实额头/眉弓/眼窝/鼻梁/颧骨/嘴唇/下巴起伏的 3D 雕塑人像，以呈现真实伦勃朗影与鼻侧影。
+ function buildMannequin(T){
+   const g=new T.Group();
+   const skinMat=new T.MeshStandardMaterial({color:0xe8d2c3,roughness:.52,metalness:.02});
+   const bodyMat=new T.MeshStandardMaterial({color:0xcbd2de,roughness:.74,metalness:.03});
+   const standMat=new T.MeshStandardMaterial({color:0x465266,roughness:.55,metalness:.40});
+   const eyeMat=new T.MeshStandardMaterial({color:0x141822,roughness:.06,metalness:.1});
+
+   // 1. 高细分头部网格并按解剖特征位移塑造五官
+   const headGeo=new T.SphereGeometry(.125,52,40);
+   const pos=headGeo.attributes.position;
+   for(let i=0;i<pos.count;i++){
+     let x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+     // 拉伸为真实头型（纵长、下颌略收）
+     y*=1.22;
+     if(y<0){const k=1+y*1.45;x*=clamp(k,.62,1.02);z*=clamp(.92+y*.5,.72,1.05)}
+     if(z>0){
+       const nx=x/.125,ny=y/.152,sq=v=>v*v;
+       // 眉弓微凸
+       z+=.012*Math.exp(-sq((ny-.24)/.14))*Math.exp(-sq(nx/.68));
+       // 双眼窝微凹
+       z-=.016*(Math.exp(-sq((nx-.32)/.18))+Math.exp(-sq((nx+.32)/.18)))*Math.exp(-sq((ny-.10)/.13));
+       // 突出鼻梁与鼻尖（投射真实鼻侧影的核心几何）
+       const noseRidge=Math.exp(-sq(nx/.13))*Math.exp(-sq((ny+.02)/.22));
+       const noseTip=Math.exp(-sq(nx/.11))*Math.exp(-sq((ny+.13)/.10));
+       z+=.026*noseRidge+.020*noseTip;
+       // 饱满颧骨
+       z+=.011*(Math.exp(-sq((nx-.44)/.22))+Math.exp(-sq((nx+.44)/.22)))*Math.exp(-sq((ny+.12)/.18));
+       // 嘴唇微凸 + 人中/唇下微凹
+       z+=.011*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.34)/.08));
+       z-=.008*Math.exp(-sq(nx/.20))*Math.exp(-sq((ny+.46)/.07));
+       // 下巴微突
+       z+=.010*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.62)/.13));
+     }
+     pos.setXYZ(i,x,y,z);
+   }
+   headGeo.computeVertexNormals();
+   const head=new T.Mesh(headGeo,skinMat);
+   head.position.set(0,1.56,0);
+   head.castShadow=true;head.receiveShadow=true;
+   g.add(head);
+
+   // 双眼高光球（真实反射眼神光 Catchlight）
+   for(const sx of [-.038,.038]){
+     const eye=new T.Mesh(new T.SphereGeometry(.0135,16,12),eyeMat);
+     eye.position.set(sx,1.575,.103);
+     g.add(eye);
+   }
+   // 双耳
+   for(const sx of [-.12,.12]){
+     const ear=new T.Mesh(new T.SphereGeometry(.024,14,12),skinMat);
+     ear.scale.set(.45,1.25,.8);ear.position.set(sx,1.54,-.005);
+     ear.castShadow=true;ear.receiveShadow=true;g.add(ear);
+   }
+   // 颈部
+   const neck=new T.Mesh(new T.CylinderGeometry(.048,.058,.15,24),skinMat);
+   neck.position.set(0,1.38,0);neck.castShadow=true;neck.receiveShadow=true;g.add(neck);
+   // 圆润双肩 + 躯干（从下到上排列确保 LatheGeometry 法线朝外正常受光）
+   const torsoPts=[[0,.68],[.17,.68],[.15,.82],[.18,.98],[.22,1.16],[.19,1.27],[.06,1.32],[0,1.33]].map(([r,y])=>new T.Vector2(r,y));
+   const torsoGeo=new T.LatheGeometry(torsoPts,36);
+   torsoGeo.scale(1.06,1,.62);
+   torsoGeo.computeVertexNormals();
+   bodyMat.userData.fabric=true;
+   const torso=new T.Mesh(torsoGeo,bodyMat);
+   torso.castShadow=true;torso.receiveShadow=true;g.add(torso);
+   // 双臂自然下垂
+   for(const sx of [-.21,.21]){
+     const arm=new T.Mesh(new T.CapsuleGeometry(.042,.46,10,16),bodyMat);
+     arm.position.set(sx,.99,0);arm.rotation.z=sx>0?-.10:.10;
+     arm.castShadow=true;arm.receiveShadow=true;g.add(arm);
+   }
+   // 双腿站姿（在地面投射真实交叉阴影）
+   for(const sx of [-.09,.09]){
+     const leg=new T.Mesh(new T.CapsuleGeometry(.052,.60,10,16),bodyMat);
+     leg.position.set(sx,.36,0);leg.rotation.z=sx>0?-.05:.05;
+     leg.castShadow=true;leg.receiveShadow=true;g.add(leg);
+   }
+   // 影棚脚下定位盘
+   const pad=new T.Mesh(new T.CylinderGeometry(.30,.32,.015,36),standMat);
+   pad.position.set(0,.008,0);pad.receiveShadow=true;g.add(pad);
+   return g;
+ }
+
+ // 构建专业 3D 影棚空间：地板 + 弯曲无影背景幕布 Cyclorama + 顶棚金属桁架 + 前方相机
+ function buildStudioRoom(T){
+   const g=new T.Group();
+   // 1. 专业影棚浅灰白地板（如实反射蓝/紫/品红 RGB 氛围光与清晰地面人影！）
+   const floorMat=new T.MeshStandardMaterial({color:0x7c8696,roughness:.76,metalness:.04});
+   const floor=new T.Mesh(new T.PlaneGeometry(10,10),floorMat);
+   floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;g.add(floor);
+
+   // 2. 地面细格网 + 同心距离环（1.0m / 1.6m / 2.2m）
+   const grid=new T.GridHelper(6.4,16,0x5a6b85,0x49566b);
+   grid.position.y=.003;grid.material.transparent=true;grid.material.opacity=.45;g.add(grid);
+   for(const r of [1.0,1.6,2.2]){
+     const ring=new T.Mesh(new T.RingGeometry(r-.012,r+.012,64),new T.MeshBasicMaterial({color:0x6880a6,side:T.DoubleSide,transparent:true,opacity:.45}));
+     ring.rotation.x=-Math.PI/2;ring.position.y=.004;g.add(ring);
+   }
+
+   // 3. 弯曲无缝无影背景墙 Cyclorama（真 3D 曲面，接收背景洗墙 RGB 光斑与投影！）
+   const cycW=5.6,cycSegs=24;
+   const profile=[];
+   // 底部平铺 -> 圆弧过渡 -> 垂直高墙
+   profile.push([0,-1.4],[0,-1.85]);
+   for(let i=1;i<=10;i++){
+     const a=i/10*(Math.PI/2);
+     profile.push([.55-.55*Math.cos(a),-1.85-.55*Math.sin(a)]);
+   }
+   profile.push([2.9,-2.40]);
+   const cycGeo=new T.BufferGeometry();
+   const verts=[],idx=[];
+   for(let j=0;j<profile.length;j++){
+     const [py,pz]=profile[j];
+     for(let i=0;i<=cycSegs;i++){
+       const u=i/cycSegs-.5;
+       // 轻微环抱弧度，增强侧后方洗墙受光面积
+       const x=u*cycW,z=pz+u*u*.95;
+       verts.push(x,py+.005,z);
+     }
+   }
+   const row=cycSegs+1;
+   for(let j=0;j<profile.length-1;j++)for(let i=0;i<cycSegs;i++){
+     const a=j*row+i,b=a+1,c=a+row,d=c+1;
+     idx.push(a,b,d,a,d,c);
+   }
+   cycGeo.setAttribute('position',new T.Float32BufferAttribute(verts,3));
+   cycGeo.setIndex(idx);cycGeo.computeVertexNormals();
+   cycGeo.setAttribute('color',new T.BufferAttribute(new Float32Array(verts.length).fill(1),3));
+   const cycMat=new T.MeshStandardMaterial({vertexColors:true,color:0xa8b2c2,roughness:.88,metalness:.01,side:T.DoubleSide});
+   const cyc=new T.Mesh(cycGeo,cycMat);
+   cyc.receiveShadow=true;g.add(cyc);
+   g.userData.floor=floorMat;g.userData.wall=cycMat;g.userData.backdrop=cyc;
+
+   // 4. 影棚顶棚金属桁架横杆
+   const trussMat=new T.MeshStandardMaterial({color:0x4b5c78,roughness:.42,metalness:.72});
+   for(const z of [-2.15,0.2]){
+     const bar=new T.Mesh(new T.CylinderGeometry(.024,.024,5.4,12),trussMat);
+     bar.rotation.z=Math.PI/2;bar.position.set(0,2.92,z);g.add(bar);
+   }
+   for(const x of [-2.5,2.5]){
+     const sideBar=new T.Mesh(new T.CylinderGeometry(.022,.022,2.8,10),trussMat);
+     sideBar.rotation.x=Math.PI/2;sideBar.position.set(x,2.92,-1.0);g.add(sideBar);
+   }
+
+   // 5. 前方 3D 专业相机与三脚架（位于 0° 正前方 z=2.35m）
+   const camG=new T.Group();
+   const metalMat=new T.MeshStandardMaterial({color:0x2b3648,roughness:.38,metalness:.75});
+   const camBody=new T.Mesh(new T.BoxGeometry(.18,.13,.11),metalMat);
+   camBody.position.set(0,1.42,2.35);camBody.castShadow=true;camG.add(camBody);
+   const lens=new T.Mesh(new T.CylinderGeometry(.045,.048,.13,20),metalMat);
+   lens.rotation.x=Math.PI/2;lens.position.set(0,1.42,2.24);camG.add(lens);
+   const glass=new T.Mesh(new T.CircleGeometry(.038,20),new T.MeshBasicMaterial({color:0x66c2ff}));
+   glass.position.set(0,1.42,2.174);glass.rotation.y=Math.PI;camG.add(glass);
+   // 相机三脚架
+   for(const a of [0,120,240]){
+     const r=a*Math.PI/180,leg=new T.Mesh(new T.CylinderGeometry(.012,.010,1.48,8),metalMat);
+     leg.position.set(.18*Math.sin(r),.70,2.35+.18*Math.cos(r));
+     leg.rotation.z=.22*Math.sin(r);leg.rotation.x=-.22*Math.cos(r);
+     camG.add(leg);
+   }
+   // 镜头取景虚线锥
+   const fovGeo=new T.BufferGeometry().setFromPoints([
+     new T.Vector3(0,1.42,2.18),new T.Vector3(-.75,1.85,.1),
+     new T.Vector3(0,1.42,2.18),new T.Vector3(.75,1.85,.1),
+     new T.Vector3(0,1.42,2.18),new T.Vector3(-.75,.35,.1),
+     new T.Vector3(0,1.42,2.18),new T.Vector3(.75,.35,.1)
+   ]);
+   camG.add(new T.LineSegments(fovGeo,new T.LineBasicMaterial({color:0x65b8ff,transparent:true,opacity:.22})));
+   g.add(camG);
+   g.userData.guides=g.children.filter(o=>o!==floor&&o!==cyc);
+   return g;
+ }
+
+ // 构建 8 种实体 3D 控光/柔光附件 + 三脚架灯架 + 真实 SpotLight + 体积光束
+ // The editor and verification camera use the very same emitters. The
+ // display-only mount, cone, handles and labels never enter the photo pass.
+ // One linear, soft-edged projection per aspect. Shadow camera up follows
+ // the physical modifier, so the long axis rolls even at steep pitches.
+ const profiles=new Map();
+ function beamProfile(T,wide){
+   if(profiles.has(wide))return profiles.get(wide);
+   const n=64,data=new Uint8Array(n*n*4);
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+     const t=clamp((Math.abs(((wide?y:x)+.5)*2/n-1)-.12)/.63,0,1);
+     const v=Math.round(255*(1-.85*t*t*(3-2*t)));
+     data.set([v,v,v,255],(y*n+x)*4);
+   }
+   const map=new T.DataTexture(data,n,n,T.RGBAFormat);
+   map.magFilter=map.minFilter=T.LinearFilter;map.needsUpdate=true;
+   profiles.set(wide,map);
+   return map;
+ }
+ function emitter(T,L,i){
+   const kind=lightTarget(L),side=L.angle<0?-1:1;
+   const dist=lightDistance(L,i);
+   const a=L.angle*Math.PI/180,e=L.height*Math.PI/180,horiz=dist*Math.cos(e);
+   const wx=horiz*Math.sin(a),wz=horiz*Math.cos(a);
+   const wy=clamp(1.18+dist*Math.sin(e),.30,2.85);
+   const modName=L.modifier||defaultModifier(L,i),ms=modifierSpec(modName);
+   const col=new T.Color(L.hex);
+   const tgtVec=kind==='背景'?new T.Vector3(wx*.62,1.12,-2.4):
+     kind==='轮廓'?new T.Vector3(.19*side,1.24,-.015):
+     kind==='背光'?new T.Vector3(0,1.55,-.055):new T.Vector3(0,1.38,0);
+   tgtVec.y=lightAim(L);
+   const origin=new T.Vector3(wx,wy,wz),up=new T.Vector3(0,1,0);
+   const yaw=headAngle(L,'headYaw'),pitch=headAngle(L,'headPitch'),roll=headAngle(L,'headRoll');
+   const rad=Math.PI/180;
+   // Local +Z points out of the face. Rotate about world up, then the
+   // head's own horizontal axis, then the resulting optical axis.
+   const orientation=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().lookAt(tgtVec,origin,up));
+   orientation.premultiply(new T.Quaternion().setFromAxisAngle(up,-yaw*rad))
+     .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),-pitch*rad))
+     .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),roll*rad));
+   if(yaw||pitch)tgtVec.set(0,0,Math.max(.01,origin.distanceTo(tgtVec))).applyQuaternion(orientation).add(origin);
+   const power=(kind==='背景'?5:kind==='轮廓'?19:16)*2**clamp(L.ev||0,-5,2);
+   const spotAngle=clamp(ms.spread*Math.PI/180*1.38,.22,kind==='背景'?1.05:1.22);
+   const penumbra=ms.soft==='硬光'?.20:ms.soft==='柔光'?.88:.58;
+   const spot=new T.SpotLight(col,power,11.5,spotAngle,penumbra,1.15);
+   spot.position.set(wx,wy,wz);spot.target.position.copy(tgtVec);
+   spot.userData.kind=kind;
+   const wide=ms.shape==='wash',tall=ms.shape==='tube'||ms.shape==='strip';
+   if(wide||tall){
+     spot.map=beamProfile(T,wide);
+     spot.shadow.camera.up.copy(up).applyQuaternion(orientation);
+   }
+   if(i<4){
+     spot.castShadow=true;
+     spot.shadow.mapSize.set(1024,1024);
+     spot.shadow.bias=-.0005;spot.shadow.normalBias=.02;
+   }
+   return {spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide};
+ }
+ // Integrate direct irradiance over the finite floor in linear light.
+ // Distribute the returned energy across the illuminated area. Each
+ // patch belongs to the same emitter in both editor and review.
+ function shadowBudget(count,i){
+   // Keep the key shadow field stable when testing extra lights. Reserve
+   // texture units for projected modifiers in large rigs.
+   if(count>6)return i<2?1:0;
+   return i===0?4:i===1?1:0;
+ }
+ function floorReturn(T,beam,model,floor,shadowSlots){
+   const {spot,orientation,wide,tall}=beam;
+   const origin=spot.position,axis=spot.target.position.clone().sub(origin).normalize();
+   const edge=Math.cos(spot.angle),core=Math.cos(spot.angle*(1-spot.penumbra));
+   if(axis.y>=Math.sin(spot.angle)||!spot.intensity||!spot.color.getHex())return null;
+   const narrow=new T.Vector3(wide?0:1,wide?1:0,0).applyQuaternion(orientation);
+   const smooth=t=>t*t*(3-2*t);
+   const blockers=[];
+   model.updateMatrixWorld(true);
+   model.traverse(o=>{
+     if(!o.castShadow||!o.isMesh)return;
+     if(o.userData.tiles)blockers.push(...o.userData.tiles);
+     else blockers.push(new T.Box3().setFromObject(o));
+   });
+   const ray=new T.Ray(origin),hit=new T.Vector3();
+   const samples=[];
+   let flux=0,mx=0,mz=0;
+   const step=.20;
+   for(let iz=0;iz<34;iz++)for(let ix=0;ix<50;ix++){
+     const x=(ix+.5)*step-5,z=(iz+.5)*step-1.8;
+     if(z<floor.userData.limit)continue;
+     const v=ray.direction.set(x,0,z).sub(origin),d=v.length();
+     v.divideScalar(d);
+     const cos=axis.dot(v);
+     if(cos<=edge||blockers.some(b=>ray.intersectBox(b,hit)&&hit.distanceTo(origin)<d))continue;
+     let profile=smooth(clamp((cos-edge)/(core-edge)));
+     if(wide||tall){
+       const uv=Math.abs(narrow.dot(v))/(cos*Math.tan(spot.angle));
+       profile*=1-.85*smooth(clamp((uv-.12)/.63));
+     }
+     const incident=spot.intensity*profile*(origin.y/d)*clamp(1-(d/spot.distance)**4)**2/d**spot.decay;
+     const energy=incident*step*step;
+     if(energy>0)samples.push({x,z,energy});
+     flux+=energy;mx+=x*energy;mz+=z*energy;
+   }
+   if(flux<.01)return null;
+   // Bilinear splat about the flux centroid. Preserve both total energy
+   // and its first moment as the footprint moves across cell boundaries.
+   const cx=mx/flux,cz=mz/flux;
+   const patches=Array.from({length:4},()=>({flux:0,x:0,z:0}));
+   for(const {x,z,energy} of samples){
+     const u=clamp(.5+(x-cx)/1.2),v=clamp(.5+(z-cz)/1.2);
+     for(let k=0;k<4;k++){
+       const w=energy*(k&1?u:1-u)*(k&2?v:1-v),p=patches[k];
+       p.flux+=w;p.x+=x*w;p.z+=z*w;
+     }
+   }
+   const color=spot.color.clone().multiply(floor.color).multiplyScalar(1-floor.metalness);
+   const group=new T.Group();
+   patches.sort((a,b)=>b.flux-a.flux);
+   for(const [i,p] of patches.entries()){
+     if(!p.flux)continue;
+     const bounce=new T.SpotLight(color,p.flux/Math.PI,10,1.55,1,2);
+     bounce.position.set(p.x/p.flux,.025,p.z/p.flux);
+     bounce.target.position.copy(bounce.position);bounce.target.position.y=1;
+     // Bound the number of shadow maps independently of the footprint.
+     if(i<shadowSlots){
+       bounce.castShadow=true;bounce.shadow.mapSize.set(512,512);
+       bounce.shadow.camera.near=.04;bounce.shadow.camera.up.set(0,0,1);
+       bounce.shadow.bias=-.0005;bounce.shadow.normalBias=.012;
+       bounce.shadow.autoUpdate=false;bounce.shadow.needsUpdate=true;
+     }
+     group.add(bounce,bounce.target);
+   }
+   return group;
+ }
+ // Share the same surface and exposure assumptions across all compared
+ // lighting plans. Do not brighten the preview hemisphere with the key.
+ // Some coloured floor highlights retain part of their chroma even at
+ // the sensor ceiling. Use the same shoulder for every visible receiver.
+ function highlightResponse(mat,amount){
+   if(mat.userData.shoulder){mat.userData.shoulder.value=amount;return}
+   if(!amount)return;
+   const uniform=mat.userData.shoulder={value:amount};
+   const previous=mat.onBeforeCompile,key=mat.customProgramCacheKey();
+   mat.customProgramCacheKey=()=>key+'-shoulder';
+   mat.onBeforeCompile=function(shader,renderer){
+     previous.call(this,shader,renderer);
+     shader.uniforms.highlightChroma=uniform;
+     shader.fragmentShader='uniform float highlightChroma;\n'+shader.fragmentShader.replace(
+       '#include <tonemapping_fragment>',`
+       vec3 incident = gl_FragColor.rgb;
+       #include <tonemapping_fragment>
+       float peakIn = max(incident.r,max(incident.g,incident.b));
+       float peakOut = max(gl_FragColor.r,max(gl_FragColor.g,gl_FragColor.b));
+       float weight = highlightChroma * smoothstep(1.,3.,peakIn*toneMappingExposure);
+       gl_FragColor.rgb = mix(gl_FragColor.rgb, incident*(peakOut/max(peakIn,1e-6)), weight);`);
+   };
+   mat.needsUpdate=true;
+ }
+ function setMaterials(room,model,hemi,r,profile,backdrop){
+   const set=(mat,albedo)=>{
+     highlightResponse(mat,profile?.chroma||0);
+     mat.userData.base??=mat.color.clone();
+     if(albedo!=null)mat.color.setScalar(albedo);else mat.color.copy(mat.userData.base);
+   };
+   room.userData.backdrop.position.z=profile?.wallShift||0;
+   room.userData.floor.userData.limit=-1.8+room.userData.backdrop.position.z;
+   set(room.userData.floor,profile?.floor);
+   set(room.userData.wall,profile?.wall);
+   // Two coarse wall reflectances, never a copy of the source texture.
+   // The floor and subject get no emissive term from an inferred pigment.
+   const attr=room.userData.backdrop.geometry.attributes;
+   const sides=wallColors(backdrop,profile);
+   const white=room.userData.wall.color.toArray();
+   if(sides.some(Boolean))room.userData.wall.color.setScalar(1);
+   else white.fill(1);
+   for(let i=0;i<attr.position.count;i++){
+     const mix=clamp(.5+attr.position.getX(i)*2);
+     const a=sides?.[0]||white,b=sides?.[1]||white;
+     const wall=clamp(attr.position.getY(i)/.55);
+     const channel=k=>1-wall+wall*((1-mix)*a[k]+mix*b[k]);
+     attr.color.setXYZ(i,channel(0),channel(1),channel(2));
+   }
+   attr.color.needsUpdate=true;
+   model.traverse(o=>{if(o.material?.userData.fabric)set(o.material,profile?.cloth)});
+   const gain=profile?2**profile.exposure:1;
+   r.toneMappingExposure=.96*gain;
+   hemi.intensity=hemi.userData.base/gain;
+ }
+ function configure(r){
+   r.shadowMap.enabled=true;r.shadowMap.type=THREE.PCFSoftShadowMap;
+   r.toneMapping=THREE.NeutralToneMapping||THREE.ACESFilmicToneMapping;
+   r.toneMappingExposure=.96;
+ }
+ function disposeTree(obj){
+   obj.traverse(o=>{
+     o.shadow?.dispose();
+     o.geometry?.dispose();
+     for(const m of [].concat(o.material||[]))m.dispose();
+   });
+ }
+ function environment(T,s,room,hemi,outdoor){
+   s.background=new T.Color(outdoor?0x6d89a8:0x0b101b);
+   s.fog=new T.FogExp2(outdoor?0x7c97b5:0x0b101b,outdoor?.045:.065);
+   hemi.color.setHex(outdoor?0xd8e8ff:0x8aa4cc);
+   hemi.groundColor.setHex(outdoor?0x4a453f:0x1a2232);
+   hemi.intensity=hemi.userData.base=outdoor?.82:.34;
+   room.children.forEach((ch,i)=>{ch.visible=!outdoor||i<6||i>10});
+ }
+ // A single soft shadow response on the reconstructed subject, shared
+ // by the live camera and every candidate. No screen positions or source
+ // texture in the shader. Keep black black and bright gel colours intact.
+ function fabricFinish(T,mesh,finish){
+   if(!finish)return;
+   const {albedo,response}=finish;
+   const mat=mesh.material;
+   if(albedo){
+     const weights=new Float32Array(3*albedo.length);
+     for(let i=0;i<albedo.length;i++)weights.fill(albedo[i],3*i,3*i+3);
+     mesh.geometry.setAttribute('color',new T.BufferAttribute(weights,3));
+     mat.vertexColors=true;
+   }
+   if(!response)return;
+   mesh.geometry.setAttribute('fabricMask',new T.BufferAttribute(finish.mask,1));
+   mat.onBeforeCompile=shader=>{
+     shader.vertexShader='attribute float fabricMask; varying float fabricWeight;\n'+
+       shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nfabricWeight = fabricMask;');
+     const {strength,low,high,red,blue}=response;
+     shader.uniforms.fabricRange={value:new T.Vector3(low,high,strength)};
+     shader.uniforms.fabricBias={value:new T.Vector2(red,blue)};
+     shader.fragmentShader='varying float fabricWeight; uniform vec3 fabricRange; uniform vec2 fabricBias;\n'+
+       shader.fragmentShader.replace('#include <fog_fragment>',`#include <fog_fragment>
+       vec3 rgb = gl_FragColor.rgb;
+       vec3 luma = vec3(.2126, .7152, .0722);
+       float y = pow(dot(pow(max(rgb, vec3(0.)), vec3(2.2)), luma), 1./2.2);
+       vec3 bias = vec3(fabricBias.x, 0., fabricBias.y);
+       float amount = (1. - smoothstep(fabricRange.x, fabricRange.y, y))*fabricRange.z*fabricWeight;
+       float toe = min(.05, fabricRange.x*.28)*smoothstep(0.,fabricRange.x,y);
+       vec3 neutral = vec3(y+toe) + (bias-dot(bias,luma))*smoothstep(0.,fabricRange.x,y);
+       gl_FragColor.rgb = mix(rgb, max(neutral,vec3(0.)), amount);`);
+   };
+ }
+ function buildSubject(T,data){
+   if(!data)return buildMannequin(T);
+   const geo=new T.BufferGeometry();
+   geo.setAttribute('position',new T.Float32BufferAttribute(data.vertices,3));
+   geo.setIndex(data.triangles);geo.computeVertexNormals();
+   const mesh=new T.Mesh(geo,new T.MeshStandardMaterial({color:0xcbd2de,roughness:.72,side:T.DoubleSide}));
+   mesh.castShadow=true;mesh.receiveShadow=true;
+   // A single bounding box around an image-wide silhouette would block
+   // the incident beam even in empty space beside or beneath the subject.
+   const tiles=new Map(),point=new T.Vector3();
+   for(const index of new Set(data.triangles)){
+     point.fromBufferAttribute(geo.attributes.position,index);
+     const id=Math.floor(point.y*5)*128+Math.floor(point.x*5);
+     if(!tiles.has(id))tiles.set(id,new T.Box3());
+     tiles.get(id).expandByPoint(point);
+   }
+   mesh.userData.tiles=[...tiles.values()].map(tile=>tile.expandByScalar(.012));
+   mesh.material.userData.fabric=true;
+   fabricFinish(T,mesh,data.finish);
+   return mesh;
+ }
+ function syncSubject(){
+   const data=deepReview.surface();
+   if(subject&&data===subjectData)return;
+   if(subject){scene.remove(subject);disposeTree(subject)}
+   subjectData=data;subject=buildSubject(THREE,data);scene.add(subject);
+ }
+ function photoCamera(T,aspect){
+   const cam=new T.PerspectiveCamera(49,aspect,.08,30);
+   cam.position.set(0,.94,2.12);cam.lookAt(0,.94,0);
+   return cam;
+ }
+ function framed(){return !outdoorMode&&rigState.floorProfile&&rigState.photoFrame}
+ async function openReview(w,h,outdoor,surface=null,profile=rigState.floorProfile,backdrop=rigState.backdrop){
+   const T=await ensureThree();
+   const r=new T.WebGLRenderer({antialias:true,alpha:false,preserveDrawingBuffer:true});
+   configure(r);r.setSize(w,h,false);
+   const world=new T.Scene(),room=buildStudioRoom(T),hemi=new T.HemisphereLight();
+   environment(T,world,room,hemi,outdoor);
+   // Fixed frontal view, just inside the editor's camera prop.
+   const cam=photoCamera(T,w/h);
+   const lights=new T.Group();
+   const mannequin=buildSubject(T,surface);
+   world.add(mannequin);
+   const c=document.createElement('canvas');c.width=w;c.height=h;
+   const ctx=c.getContext('2d',{willReadFrequently:true});
+   // Project the actual subject once. Pixel coordinates in the source
+   // photograph and in the studio need not describe the same surfaces.
+   const matte=new T.MeshBasicMaterial({color:0xffffff,fog:false,toneMapped:false});
+   const background=world.background;
+   world.background=new T.Color(0);
+   world.overrideMaterial=matte;
+   r.render(world,cam);ctx.drawImage(r.domElement,0,0);
+   const mask=ctx.getImageData(0,0,w,h).data;
+   world.overrideMaterial=null;world.background=background;matte.dispose();
+   world.add(room,hemi,lights);
+   setMaterials(room,mannequin,hemi,r,outdoor?null:profile,outdoor?null:backdrop);
+   if(profile&&!outdoor)room.userData.guides.forEach(o=>o.visible=false);
+   function region(hint){
+     const indices=[],side=Math.sign(hint.angle)||1;
+     const inside=(x,y)=>x>=0&&x<w&&y>=0&&y<h&&mask[4*(y*w+x)]>127;
+     const dx=Math.max(1,round(h*.028));
+     for(let y=0;y<h*.9;y++)for(let x=0;x<w;x++){
+       if((x+.5-w/2)*side<=0)continue;
+       const fg=inside(x,y);
+       const match=hint.role==='背景'?!fg:
+         hint.role==='背光'?fg&&y<h*.32&&!inside(x,y-dx):
+         fg&&y<h*.72&&!inside(x+side*dx,y);
+       if(match)indices.push(4*(y*w+x));
+     }
+     return indices;
+   }
+   let last=[];
+   function render(plan,reflect=rigState.floorEnabled!==false){
+     const next=plan.map((l,i)=>{
+       const key=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.ev,l.hex,l.modifier,l.soft]);
+       if(last[i]?.key===key)return last[i];
+       const beam=emitter(T,l,i),{spot}=beam;
+       const bounce=reflect&&!outdoor?floorReturn(T,beam,mannequin,room.userData.floor,shadowBudget(plan.length,i)):null;
+       spot.shadow.autoUpdate=false;spot.shadow.needsUpdate=true;
+       return {key,spot,bounce};
+     });
+     lights.clear();
+     last.forEach(({spot,bounce},i)=>{if(spot!==next[i]?.spot){spot.shadow.dispose();if(bounce)disposeTree(bounce)}});
+     last=next;
+     for(const {spot,bounce} of next){lights.add(spot,spot.target);if(bounce)lights.add(bounce)}
+     r.render(world,cam);
+     if(r.getContext().isContextLost())throw Error('3D 影棚渲染中断，本次参数未应用');
+     ctx.drawImage(r.domElement,0,0);
+     return ctx.getImageData(0,0,w,h);
+   }
+   function close(){disposeTree(world);r.dispose();r.forceContextLoss()}
+   return {render,close,region,foreground:j=>mask[j]>127};
+ }
+ function buildLightRig(T,L,i,isSel){
+   const g=new T.Group();
+   const sourceBeam=emitter(T,L,i),{spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
+   const muted=mutedPreview.has(L);
+   if(muted)spot.intensity=0;
+   if(!outdoorMode&&rigState.floorEnabled!==false){
+     const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,shadowBudget(rigState.lights.length,i));
+     if(bounce)g.add(bounce);
+   }
+   if(framed()){g.add(spot,spot.target);return g}
+   labelAnchors.push({i,role:L.role+(muted?'（关）':''),mod:modName,hex:L.hex,label:L.label,isSel,center:spot.position,pos:new T.Vector3(wx,wy+(isSel?.66:.32),wz)});
+
+   // 1. 金属灯架三脚架
+   const standMat=new T.MeshStandardMaterial({color:isSel?0x9bc4f7:0x3e4d66,roughness:.4,metalness:.75});
+   const pole=new T.Mesh(new T.CylinderGeometry(.014,.018,wy,10),standMat);
+   pole.position.set(wx,wy/2,wz);g.add(pole);
+   for(const deg of [0,120,240]){
+     const r=deg*Math.PI/180,leg=new T.Mesh(new T.CylinderGeometry(.010,.010,.46,8),standMat);
+     leg.position.set(wx+.16*Math.sin(r),.15,wz+.16*Math.cos(r));
+     leg.rotation.z=.62*Math.sin(r);leg.rotation.x=-.62*Math.cos(r);
+     g.add(leg);
+   }
+   // 底座发光定位圈 + 选中灯 3D 建模级 Gizmo 操控手柄（绿箭头 Y 轴调高度 + 红环 XZ 平面自由移动灯架）
+   const baseRing=new T.Mesh(new T.RingGeometry(.10,.16,24),new T.MeshBasicMaterial({color:isSel?0xff6464:col,side:T.DoubleSide,transparent:true,opacity:isSel?.92:.38}));
+   baseRing.rotation.x=-Math.PI/2;baseRing.position.set(wx,.009,wz);g.add(baseRing);
+   if(isSel&&!rigState.turnHead){
+     const giz=new T.Group();giz.position.set(wx,wy,wz);
+     // 🟢 Y 轴高度箭头（上下拖动精准升降高度）
+     const yMat=new T.MeshBasicMaterial({color:0x42f59b,depthTest:false});
+     const yShaft=new T.Mesh(new T.CylinderGeometry(.012,.012,.38,10),yMat);
+     yShaft.position.y=.22;yShaft.renderOrder=20;giz.add(yShaft);
+     const yCone=new T.Mesh(new T.ConeGeometry(.045,.12,14),yMat);
+     yCone.position.y=.44;yCone.renderOrder=20;giz.add(yCone);
+     const yHit=new T.Mesh(new T.CylinderGeometry(.09,.09,.48,8),new T.MeshBasicMaterial({visible:false}));
+     yHit.position.y=.28;yHit.userData={lightIdx:i,gizmo:'y'};giz.add(yHit);pickables.push(yHit);
+     // 🔴 XZ 水平平面拖拽环（在 3D 地面自由拖方位与灯距远近）
+     const xzRing=new T.Mesh(new T.TorusGeometry(.36,.013,10,36),new T.MeshBasicMaterial({color:0xff6b6b,depthTest:false}));
+     xzRing.rotation.x=Math.PI/2;xzRing.renderOrder=20;giz.add(xzRing);
+     const xzHit=new T.Mesh(new T.CylinderGeometry(.42,.42,.08,16),new T.MeshBasicMaterial({visible:false}));
+     xzHit.userData={lightIdx:i,gizmo:'xz'};giz.add(xzHit);pickables.push(xzHit);
+     g.add(giz);
+     // 底座可抓拖拽盘
+     const baseHit=new T.Mesh(new T.CylinderGeometry(.24,.24,.06,12),new T.MeshBasicMaterial({visible:false}));
+     baseHit.position.set(wx,.03,wz);baseHit.userData={lightIdx:i,gizmo:'xz'};g.add(baseHit);pickables.push(baseHit);
+   }
+
+   // 2. 实体 3D 控光附件头部（朝向受照目标）
+   const head=new T.Group();
+   head.position.set(wx,wy,wz);
+   head.quaternion.copy(orientation);
+   const housingMat=new T.MeshStandardMaterial({color:0x2d3a52,roughness:.44,metalness:.52});
+   const diffMat=new T.MeshStandardMaterial({color:col,emissive:col,emissiveIntensity:muted?0:isSel?1.5:1.1,roughness:.25,side:T.DoubleSide});
+   let hitMesh;
+   if(ms.shape==='octa'){
+     const cone=new T.Mesh(new T.ConeGeometry(.24,.17,8,1,true),housingMat);
+     cone.rotation.x=-Math.PI/2;cone.position.z=-.085;head.add(cone);
+     const face=new T.Mesh(new T.CircleGeometry(.235,8),diffMat);
+     head.add(face);hitMesh=face;
+   }else if(ms.shape==='para'){
+     const cone=new T.Mesh(new T.ConeGeometry(.22,.22,16,1,true),housingMat);
+     cone.rotation.x=-Math.PI/2;cone.position.z=-.11;head.add(cone);
+     const face=new T.Mesh(new T.CircleGeometry(.215,16),diffMat);
+     head.add(face);hitMesh=face;
+   }else if(ms.shape==='strip'){
+     const box=new T.Mesh(new T.BoxGeometry(.14,.46,.11),housingMat);
+     box.position.z=-.055;head.add(box);
+     const face=new T.Mesh(new T.PlaneGeometry(.12,.42),diffMat);
+     face.position.z=.004;head.add(face);hitMesh=box;
+   }else if(ms.shape==='dish'){
+     const dish=new T.Mesh(new T.CylinderGeometry(.19,.08,.08,24),new T.MeshStandardMaterial({color:0x8a9cb8,roughness:.25,metalness:.85}));
+     dish.rotation.x=Math.PI/2;dish.position.z=-.04;head.add(dish);
+     const face=new T.Mesh(new T.CircleGeometry(.175,24),diffMat);
+     face.position.z=.003;head.add(face);hitMesh=dish;
+   }else if(ms.shape==='snoot'){
+     const cup=new T.Mesh(new T.CylinderGeometry(.06,.11,.20,18),housingMat);
+     cup.rotation.x=Math.PI/2;cup.position.z=-.07;head.add(cup);
+     const face=new T.Mesh(new T.CircleGeometry(.058,18),diffMat);
+     face.position.z=.035;head.add(face);hitMesh=cup;
+   }else if(ms.shape==='tube'){
+     const tube=new T.Mesh(new T.CylinderGeometry(.028,.028,.64,16),diffMat);
+     head.add(tube);hitMesh=tube;
+     for(const ty of [-.33,.33]){
+       const cap=new T.Mesh(new T.CylinderGeometry(.034,.034,.045,12),housingMat);
+       cap.position.y=ty;head.add(cap);
+     }
+   }else if(ms.shape==='wash'){
+     const bar=new T.Mesh(new T.BoxGeometry(.36,.10,.10),housingMat);
+     head.add(bar);
+     const face=new T.Mesh(new T.PlaneGeometry(.32,.07),diffMat);
+     face.position.z=.053;head.add(face);hitMesh=bar;
+   }else{
+     const board=new T.Mesh(new T.CylinderGeometry(.25,.25,.015,24),new T.MeshStandardMaterial({color:0xe8f0fa,emissive:col,emissiveIntensity:muted?0:.35,roughness:.22,metalness:.5}));
+     board.rotation.x=Math.PI/2;head.add(board);hitMesh=board;
+   }
+   // 选中高亮环
+   if(isSel){
+     const selRing=new T.Mesh(new T.TorusGeometry(.28,.011,10,32),new T.MeshBasicMaterial({color:0xffffff}));
+     head.add(selRing);
+     const tick=new T.Mesh(new T.BoxGeometry(.025,.067,.024),new T.MeshBasicMaterial({color:0x5af4ff}));
+     tick.position.y=.28;head.add(tick);
+   }
+   // 扩大不可见拾取球，鼠标轻松点中任意灯头
+   const pickSphere=new T.Mesh(new T.SphereGeometry(.34,12,10),new T.MeshBasicMaterial({visible:false}));
+   pickSphere.userData={lightIdx:i};
+   head.add(pickSphere);
+   pickables.push(pickSphere);
+
+   // 3. 柔和 3D 体积光锥
+   const beamLen=Math.min(2.1,head.position.distanceTo(tgtVec)*.88);
+   const beamRad=clamp(ms.spread*.016,.18,.68);
+   const beamGeo=new T.ConeGeometry(beamRad,beamLen,20,1,true);
+   beamGeo.translate(0,-beamLen/2,0);beamGeo.rotateX(-Math.PI/2);
+   beamGeo.scale(tall?.5:1,wide?.5:1,1);
+   const beam=new T.Mesh(beamGeo,new T.MeshBasicMaterial({color:col,transparent:true,opacity:L.isRgb?(isSel?.30:.18):(isSel?.20:.10),depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending}));
+   beam.visible=!muted;head.add(beam);
+   g.add(head);
+
+   g.add(spot,spot.target);
+   return g;
+ }
+
+ function updateCamera(){
+   if(!camera)return;
+   const yaw=rigState.view.yaw*Math.PI/180,pitch=rigState.view.pitch*Math.PI/180;
+   const cp=Math.cos(pitch),sp=Math.sin(pitch);
+   camera.position.set(camTargetX+camDist*cp*Math.sin(yaw),camTargetY+camDist*sp,camTargetZ+camDist*cp*Math.cos(yaw));
+   camera.lookAt(camTargetX,camTargetY,camTargetZ);
+ }
+
+ function syncLabels(w,h){
+   const box=hostEl?.parentElement;
+   if(!box||!camera||!THREE)return;
+   let layer=box.querySelector('.rig3d-labels');
+   if(!layer){layer=document.createElement('div');layer.className='rig3d-labels';box.append(layer)}
+   const showMod=w>=420,showCol=w>=560;
+   let html='';
+   for(const a of labelAnchors){
+     const v=a.pos.clone().project(camera);
+     if(v.z>1)continue;
+     const sx=clamp((v.x*.5+.5)*w,68,w-68);
+     let sy=clamp((-v.y*.5+.5)*h,38,h-18);
+     if(a.isSel&&rigState.turnHead){
+       const center=a.center.clone().project(camera);
+       const cx=(center.x*.5+.5)*w,cy=(.5-center.y*.5)*h,r=w<420?33:46;
+       const roll=headAngle(rigState.lights[a.i],'headRoll');
+       if(center.z<=1){
+         sy=cy-r>40?cy-r-12:Math.min(h-10,cy+r+34);
+         html+='<div class="head-dial" style="left:'+cx+'px;top:'+cy+'px;width:'+2*r+'px;height:'+2*r+'px"><i style="transform:rotate('+roll+'deg)"></i><span>✥</span></div>';
+       }
+     }
+     const shortCol=(a.label||'').split(' ')[0];
+     html+='<button type="button" class="rig3d-tag'+(a.isSel?' sel':'')+'" data-do="rigSel'+a.i+'" data-mod="'+a.mod+'" style="left:'+sx.toFixed(1)+'px;top:'+sy.toFixed(1)+'px;border-color:'+a.hex+'">'+
+       '<i class="chip" style="background:'+a.hex+';color:'+a.hex+'"></i><span>#'+(a.i+1)+' '+a.role+(showMod?' · '+a.mod:'')+(showCol&&shortCol?' · '+shortCol:'')+'</span></button>';
+   }
+   // 相机 0° 标签
+   const cv=new THREE.Vector3(0,1.62,2.35).project(camera);
+   if(cv.z<1){
+     const cx=(cv.x*.5+.5)*w,cy=(-cv.y*.5+.5)*h;
+     if(cx>10&&cx<w-10&&cy>18&&cy<h-10)html+='<span class="rig3d-cam-tag" style="left:'+cx.toFixed(1)+'px;top:'+cy.toFixed(1)+'px">相机 0°</span>';
+   }
+   layer.innerHTML=html;
+   layer.onclick=e=>{
+     const btn=e.target.closest('button[data-do^="rigSel"]');if(!btn)return;
+     e.stopPropagation();
+     rigState.selected=+btn.dataset.do.slice(6);
+     syncLights();
+     if(rigState.detached)renderRigModal();
+     else if(page===6)panel(false);
+   };
+ }
+
+ function renderOnce(){
+   if(!renderer||!scene||!camera||!hostEl)return;
+   const w=Math.max(100,hostEl.clientWidth),h=Math.max(100,hostEl.clientHeight);
+   if(activeCanvas.width!==Math.round(w*devicePixelRatio)||activeCanvas.height!==Math.round(h*devicePixelRatio)){
+     renderer.setSize(w,h,false);
+     camera.aspect=w/h;camera.updateProjectionMatrix();
+   }
+   hostEl.parentElement?.classList.toggle('photoFrame',!!framed());
+   if(framed()){
+     const aspect=rigState.floorProfile.aspect;
+     const width=Math.min(w,h*aspect),height=width/aspect;
+     renderer.setViewport((w-width)/2,(h-height)/2,width,height);
+     try{renderer.render(scene,photoCamera(THREE,aspect))}
+     finally{renderer.setViewport(0,0,w,h)}
+     return;
+   }
+   updateCamera();
+   renderer.render(scene,camera);
+   syncLabels(w,h);
+ }
+
+ function syncLights(){
+   if(!THREE||!lightGroup)return;
+   syncSubject();
+   setMaterials(roomGroup,subject,hemiLight,renderer,outdoorMode?null:rigState.floorProfile,outdoorMode?null:rigState.backdrop);
+   if(!outdoorMode)roomGroup.userData.guides.forEach(o=>o.visible=!framed());
+   disposeTree(lightGroup);lightGroup.clear();
+   pickables=[];labelAnchors=[];
+   const sel=clamp(rigState.selected,0,rigState.lights.length-1);
+   rigState.lights.forEach((L,i)=>lightGroup.add(buildLightRig(THREE,L,i,i===sel)));
+   renderOnce();
+ }
+
+ function setOutdoor(on){
+   if(on)rigState.photoFrame=false;
+   if(outdoorMode===!!on)return;
+   outdoorMode=!!on;
+   if(!scene||!THREE)return;
+   environment(THREE,scene,roomGroup,hemiLight,outdoorMode);
+   syncLights();
+ }
+ function setPreset(mode){
+   const p=presets[mode];
+   if(!p)return;
+   rigState.photoFrame=false;
+   rigState.view={mode,yaw:p.yaw,pitch:p.pitch};
+   camDist=p.dist;camTargetX=0;camTargetY=p.ty;camTargetZ=0;
+   renderOnce();
+ }
+ function applySceneMode(){setOutdoor(rigState.sceneMode==='outdoor')}
+
+ async function mount(container){
+   if(!container||!available())return false;
+   const T=await ensureThree();
+   if(!scene){
+     scene=new T.Scene();
+
+     camera=new T.PerspectiveCamera(40,1,.1,30);
+     // 极低环境底光，确保影棚灯光主次和阴影立体感分明
+     hemiLight=new T.HemisphereLight();
+     scene.add(hemiLight);
+     roomGroup=buildStudioRoom(T);
+     environment(T,scene,roomGroup,hemiLight,rigState.sceneMode==='outdoor');
+     scene.add(roomGroup);
+     syncSubject();
+     lightGroup=new T.Group();
+     scene.add(lightGroup);
+   }
+   if(!renderer){
+     renderer=new T.WebGLRenderer({antialias:true,alpha:false,preserveDrawingBuffer:true});
+     renderer.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
+     configure(renderer);
+     activeCanvas=renderer.domElement;
+     activeCanvas.className='studio3d-canvas';
+   }
+   hostEl=container;
+   container.replaceChildren(activeCanvas);
+   bindEvents(activeCanvas);
+   syncLights();
+   return true;
+ }
+
+ function bindEvents(canvas){
+   if(canvas._bound)return;
+   canvas._bound=true;
+   const ray=new THREE.Raycaster();
+   const hitPt=new THREE.Vector3();
+   let drag=null;
+   canvas.oncontextmenu=e=>e.preventDefault();
+   const getNdc=e=>{
+     const r=canvas.getBoundingClientRect();
+     return new THREE.Vector2(((e.clientX-r.left)/r.width)*2-1,-((e.clientY-r.top)/r.height)*2+1);
+   };
+   const syncUiSliders=L=>{
+     syncFocusControls(L,rigState.selected);
+     const a=$('vangle'),ia=sheet.querySelector('[data-key="angle"]');
+     if(a&&ia){a.textContent=L.angle+'°';ia.value=L.angle;ia.style.setProperty('--v',100*(L.angle+180)/360+'%')}
+     const h=$('vheight'),ih=sheet.querySelector('[data-key="height"]');
+     if(h&&ih){h.textContent=L.height+'°';ih.value=L.height;ih.style.setProperty('--v',100*L.height/75+'%')}
+     const rfa=$('rfVangle'),rfia=document.querySelector('[data-rf="angle"]');
+     if(rfa&&rfia){rfa.textContent=(L.angle>0?'+':'')+L.angle+'°';rfia.value=L.angle;rfia.style.setProperty('--v',100*(L.angle+180)/360+'%')}
+     const rfh=$('rfVheight'),rfih=document.querySelector('[data-rf="height"]');
+     if(rfh&&rfih){rfh.textContent=L.height+'°';rfih.value=L.height;rfih.style.setProperty('--v',100*L.height/75+'%')}
+     if($('rig3dHud')){
+       $('rig3dHud').textContent=rigHud(L,rigState.selected)+' · 距 '+lightDistance(L,rigState.selected).toFixed(2)+'m';
+     }
+   };
+   function dialHit(e){
+     const rect=rigState.turnHead&&hostEl?.parentElement?.querySelector('.head-dial')?.getBoundingClientRect();
+     if(!rect)return null;
+     const r=rect.width/2,x=rect.left+r,y=rect.top+r,dx=e.clientX-x,dy=e.clientY-y;
+     const distance=Math.hypot(dx,dy);
+     if(distance>r+10)return null;
+     const l=rigState.lights[rigState.selected];
+     return distance>=r-9
+       ?{type:'roll',x,y,last:Math.atan2(dy,dx),angle:headAngle(l,'headRoll')}
+       :{type:'aim',x0:e.clientX,y0:e.clientY,yaw:headAngle(l,'headYaw'),pitch:headAngle(l,'headPitch')};
+   }
+   canvas.onpointerdown=e=>{
+     if(framed())return;
+     canvas.setPointerCapture(e.pointerId);
+     // 右键或中键拖动：平移 3D 视口中心（与 Blender/C4D 一致）
+     if(e.button===2||e.button===1){
+       drag={type:'pan',x0:e.clientX,y0:e.clientY,tx0:camTargetX,ty0:camTargetY,tz0:camTargetZ};
+       return;
+     }
+     drag=dialHit(e);
+     if(drag)return;
+     ray.setFromCamera(getNdc(e),camera);
+     const hits=ray.intersectObjects(pickables,false);
+     if(hits.length){
+       // 优先命中 Gizmo 轴（y 绿箭头 > xz 红环 > 灯头球）
+       const picked=hits.find(h=>h.object.userData.gizmo==='y')||hits.find(h=>h.object.userData.gizmo==='xz')||hits[0];
+       const idx=picked.object.userData.lightIdx;
+       const giz=picked.object.userData.gizmo||(e.shiftKey?'y':'xz');
+       if(idx!==rigState.selected){
+         rigState.selected=idx;
+         syncLights();
+         if(rigState.detached)renderRigModal(true);
+         else if(page===6)panel(false);
+       }
+       const L=rigState.lights[rigState.selected];
+       if(rigState.turnHead){
+         drag={type:'aim',x0:e.clientX,y0:e.clientY,yaw:headAngle(L,'headYaw'),pitch:headAngle(L,'headPitch')};
+         return;
+       }
+       const d0=lightDistance(L,idx);
+       const a0=L.angle*Math.PI/180,e0=L.height*Math.PI/180,h0=d0*Math.cos(e0);
+       const wx0=h0*Math.sin(a0),wz0=h0*Math.cos(a0);
+       const wy0=clamp(1.18+d0*Math.sin(e0),.30,2.85);
+       const plane=new THREE.Plane(new THREE.Vector3(0,1,0),-wy0);
+       // 记录初始射线落点与灯头中心的偏移，彻底消除起手跳变
+       let offX=0,offZ=0;
+       if(Math.abs(ray.ray.direction.y)>.08&&ray.ray.intersectPlane(plane,hitPt)&&hitPt.length()<8){
+         offX=wx0-hitPt.x;offZ=wz0-hitPt.z;
+       }
+       drag={type:giz==='y'?'gizmo-y':'gizmo-xz',x0:e.clientX,y0:e.clientY,el0:L.height,dist0:d0,plane,offX,offZ,lastX:wx0,lastZ:wz0};
+     }else{
+       drag={type:'orbit',x0:e.clientX,y0:e.clientY,yaw0:rigState.view.yaw,pitch0:rigState.view.pitch};
+     }
+   };
+   canvas.onpointermove=e=>{
+     if(!drag||!canvas.hasPointerCapture(e.pointerId)){
+       const dial=dialHit(e);
+       if(dial){canvas.style.cursor=dial.type==='roll'?'grab':'crosshair';return}
+       // 悬停提示光标
+       ray.setFromCamera(getNdc(e),camera);
+       const hits=ray.intersectObjects(pickables,false);
+       if(hits.some(h=>h.object.userData.gizmo==='y'))canvas.style.cursor='ns-resize';
+       else if(hits.length)canvas.style.cursor='move';
+       else canvas.style.cursor='grab';
+       return;
+     }
+     if(drag.type==='orbit'){
+       rigState.view.yaw=round(drag.yaw0-(e.clientX-drag.x0)*.65);
+       rigState.view.pitch=clamp(round(drag.pitch0+(e.clientY-drag.y0)*.45),4,85);
+       rigState.view.mode='custom';
+       renderOnce();
+       return;
+     }
+     if(drag.type==='pan'){
+       const yaw=rigState.view.yaw*Math.PI/180,sp=camDist*.0022;
+       const dx=-(e.clientX-drag.x0)*sp,dy=(e.clientY-drag.y0)*sp;
+       camTargetX=clamp(drag.tx0+dx*Math.cos(yaw),-2.5,2.5);
+       camTargetZ=clamp(drag.tz0-dx*Math.sin(yaw),-2.5,2.5);
+       camTargetY=clamp(drag.ty0+dy,.3,2.5);
+       renderOnce();
+       return;
+     }
+     const L=rigState.lights[rigState.selected];
+     editHistory.record('rig',true);
+     if(drag.type==='aim'||drag.type==='roll'){
+       if(drag.type==='aim'){
+         setHeadAngle(L,'headYaw',wrapHeadAngle(drag.yaw+(e.clientX-drag.x0)*.65));
+         setHeadAngle(L,'headPitch',drag.pitch-(e.clientY-drag.y0)*.65);
+       }else{
+         const x=e.clientX-drag.x,y=e.clientY-drag.y;
+         if(Math.hypot(x,y)<6)return;
+         const angle=Math.atan2(y,x);
+         drag.angle=wrapHeadAngle(drag.angle+(angle-drag.last)*180/Math.PI);
+         drag.last=angle;setHeadAngle(L,'headRoll',drag.angle);
+       }
+       syncLights();syncHeadControls(L);
+       return;
+     }
+     if(drag.type==='gizmo-y'){
+       L.height=clamp(round(drag.el0-(e.clientY-drag.y0)*.52),0,75);
+     }else{
+       // 真 3D 水平平面射线求交（加掠射角保护 + 相机前方校验 + 最大单帧步长，拖到边缘绝不乱跳翻转！）
+       ray.setFromCamera(getNdc(e),camera);
+       const dirY=Math.abs(ray.ray.direction.y);
+       if(dirY>.10&&ray.ray.intersectPlane(drag.plane,hitPt)){
+         const toHit=hitPt.clone().sub(camera.position);
+         if(toHit.dot(ray.ray.direction)>0&&hitPt.length()<7.5){
+           let tx=hitPt.x+drag.offX,tz=hitPt.z+drag.offZ;
+           // 单帧平滑限幅防止边缘跳变
+           const stepX=tx-drag.lastX,stepZ=tz-drag.lastZ,stepLen=Math.hypot(stepX,stepZ);
+           if(stepLen>.85){tx=drag.lastX+stepX*(.85/stepLen);tz=drag.lastZ+stepZ*(.85/stepLen)}
+           const rMax=3.1,rMin=.65,rNow=Math.hypot(tx,tz);
+           if(rNow>rMax){tx*=rMax/rNow;tz*=rMax/rNow}
+           else if(rNow<rMin&&rNow>1e-4){tx*=rMin/rNow;tz*=rMin/rNow}
+           drag.lastX=tx;drag.lastZ=tz;
+           const horiz=clamp(Math.hypot(tx,tz),rMin,rMax);
+           const ang=round(Math.atan2(tx,tz)*180/Math.PI);
+           const ce=Math.max(.26,Math.cos(L.height*Math.PI/180));
+           L.angle=clamp(ang,-180,180);
+           L.dist=+clamp(horiz/ce,.85,3.2).toFixed(2);
+         }
+       }
+     }
+     if(rigState.selected===0){tools.angle=L.angle;tools.height=L.height}
+     syncLights();
+     syncUiSliders(L);
+   };
+   canvas.onlostpointercapture=()=>{drag=null};
+   canvas.addEventListener('wheel',e=>{
+     e.preventDefault();
+     if(framed())return;
+     camDist=clamp(camDist*Math.exp(e.deltaY*.0012),1.2,7.5);
+     renderOnce();
+   },{passive:false});
+ }
+
+ function snapshot(){return activeCanvas?activeCanvas.toDataURL('image/png'):''}
+ return {available,openReview,mount,syncLights,renderOnce,setPreset,setOutdoor,applySceneMode,snapshot};
+})()

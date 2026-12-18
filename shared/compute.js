@@ -15,6 +15,10 @@ function describe([r,g,b]){
  const hue=(60*(h===r?(g-b)/d:h===g?2+(b-r)/d:4+(r-g)/d)+360)%360;
  return ['红','橙','黄','黄绿','绿','青绿','青','青蓝','蓝','紫','品红','玫红'][Math.floor((hue+15)/30)%12]+' '+round(hue)+'° · S '+round(100*d/h)+'%';
 }
+function imageCanvas(image){
+ const c=document.createElement('canvas');c.width=image.width;c.height=image.height;
+ c.getContext('2d').putImageData(image,0,0);return c;
+}
 function prepare(image){
  const {width:w,height:h,data:d}=image,y=new Float32Array(w*h),k=new Uint8Array(w*h);
  for(let i=0,j=0;i<k.length;i++,j+=4){
@@ -125,4 +129,623 @@ function synthetic(){
    const a=(seed/2147483647-.5)*.043+1;
    data[k]=enc(r*a);data[k+1]=enc(g*a);data[k+2]=enc(b*a);data[k+3]=255;
  }return img;
+}
+
+// 2 阶 RGB 球谐光照求解与多灯阵反推（零外部依赖，支持白光与 RGB 彩色多灯）。
+function shBasis(nx,ny,nz){
+ return [1,ny,nz,nx,nx*ny,ny*nz,3*nz*nz-1,nx*nz,nx*nx-ny*ny];
+}
+function solveLinear9(M,b){
+ const n=9,a=M.map((row,i)=>[...row,b[i]]);
+ for(let i=0;i<n;i++){
+   let p=i;
+   for(let r=i+1;r<n;r++)if(Math.abs(a[r][i])>Math.abs(a[p][i]))p=r;
+   if(Math.abs(a[p][i])<1e-12)return Array(n).fill(0);
+   if(p!==i)[a[i],a[p]]=[a[p],a[i]];
+   const piv=a[i][i];
+   for(let c=i;c<=n;c++)a[i][c]/=piv;
+   for(let r=0;r<n;r++){
+     if(r===i)continue;
+     const f=a[r][i];
+     if(!f)continue;
+     for(let c=i;c<=n;c++)a[r][c]-=f*a[i][c];
+   }
+ }
+ return a.map(row=>row[n]);
+}
+function evalSH(coeffs,nx,ny,nz){
+ const b=shBasis(nx,ny,nz),out=[0,0,0];
+ for(let c=0;c<3;c++){
+   let s=0;const L=coeffs[c];
+   for(let k=0;k<9;k++)s+=L[k]*b[k];
+   out[c]=Math.max(0,s);
+ }
+ return out;
+}
+function lightColorMeta(linRgb){
+ const m=Math.max(linRgb[0],linRgb[1],linRgb[2],1e-6);
+ const srgb=linRgb.map(v=>enc(clamp(v/m)));
+ const hi=Math.max(...srgb),lo=Math.min(...srgb),d=hi-lo;
+ const sat=hi?d/hi:0;
+ const hue=d?(60*(hi===srgb[0]?(srgb[1]-srgb[2])/d:hi===srgb[1]?2+(srgb[2]-srgb[0])/d:4+(srgb[0]-srgb[1])/d)+360)%360:0;
+ // 黑体色温线经过暖橙(20°-55°)与高色温冷白(200°-228°)：冷白主灯轻微受环境蓝溢光时不应被误判为青蓝 RGB 彩灯，提高冷白线 RGB 门槛至 0.38。
+ const isWarmPlanck=hue>=20&&hue<=58;
+ const isCoolPlanck=hue>=200&&hue<=228;
+ const isRgb=isCoolPlanck?sat>=.38:(isWarmPlanck?sat>=.28:sat>=.18);
+ let label;
+ if(!isRgb){
+   const wb=(linRgb[0]-linRgb[2])/(linRgb[0]+linRgb[2]+1e-6);
+   const kelvin=round(clamp(5600-wb*3200,2600,9000)/100)*100;
+   label=(kelvin<=4200?'暖白':kelvin>=6400?'冷白':'中性白')+' ~'+kelvin+'K';
+ }else{
+   const hueName=h=>h<24||h>=342?'红':h<42?'橙':h<66?'黄':h<92?'黄绿':h<150?'绿':h<176?'青绿':h<198?'青':h<218?'青蓝':h<238?'蓝':h<258?'蓝紫':h<272?'紫':h<306?'粉紫':h<325?'品红':'粉紫';
+   label=hueName(hue)+' RGB '+round(hue)+'°';
+ }
+ return {rgb:srgb,hex:hex(srgb),sat,hue,isRgb,label};
+}
+function colorAngleDeg(a,b){
+ const na=Math.hypot(...a),nb=Math.hypot(...b);
+ if(na<1e-6||nb<1e-6)return 0;
+ return Math.acos(clamp((a[0]*b[0]+a[1]*b[1]+a[2]*b[2])/(na*nb),-1,1))*180/Math.PI;
+}
+function solveRgbSH(samples,albedo=[1,1,1]){
+ if(!samples||samples.length<16)return null;
+ const M=Array.from({length:9},()=>new Float64Array(9));
+ const rhs=[new Float64Array(9),new Float64Array(9),new Float64Array(9)];
+ let wSum=0;
+ for(const s of samples){
+   const w=s.w||1;wSum+=w;
+   const b=shBasis(s.n[0],s.n[1],s.n[2]);
+   const r=s.rgb[0]/albedo[0],g=s.rgb[1]/albedo[1],bl=s.rgb[2]/albedo[2];
+   for(let i=0;i<9;i++){
+     const wi=w*b[i];
+     rhs[0][i]+=wi*r;rhs[1][i]+=wi*g;rhs[2][i]+=wi*bl;
+     for(let j=i;j<9;j++)M[i][j]+=wi*b[j];
+   }
+ }
+ if(wSum<1e-6)return null;
+ for(let i=0;i<9;i++)for(let j=0;j<i;j++)M[i][j]=M[j][i];
+ // 自适应岭正则，防止人脸被刘海/侧影遮挡导致 2 阶高阶项震荡把主灯拉向 0°/72° 边界。
+ const reg=[1e-6,.022,.022,.022,.22,.22,.22,.22,.22];
+ for(let i=0;i<9;i++)M[i][i]+=reg[i]*wSum;
+ const coeffs=[0,1,2].map(c=>solveLinear9(M,rhs[c]));
+ // 拟合优度 R^2（亮度能量空间）
+ let meanY=0,ssTot=0,ssRes=0;
+ for(const s of samples)meanY+=(s.w||1)*(s.rgb[0]/albedo[0]+s.rgb[1]/albedo[1]+s.rgb[2]/albedo[2])/3;
+ meanY/=wSum;
+ for(const s of samples){
+   const w=s.w||1,y=(s.rgb[0]/albedo[0]+s.rgb[1]/albedo[1]+s.rgb[2]/albedo[2])/3;
+   const p=evalSH(coeffs,s.n[0],s.n[1],s.n[2]),py=(p[0]+p[1]+p[2])/3;
+   ssTot+=w*(y-meanY)**2;ssRes+=w*(y-py)**2;
+ }
+ const fit=ssTot>1e-7?clamp(1-ssRes/ssTot,0,1):0;
+ return {coeffs,fit,count:samples.length};
+}
+function decomposeLights(coeffs,rimHints=[],maxLights=0){
+ // maxLights===0 表示自动判定灯数（最多 6 盏）；1..10 表示按用户指定的目标灯数尽量提取/裁剪。
+ const limit=maxLights>0?clamp(round(maxLights),1,10):6;
+ // 1 阶球谐物理方向向量 [Lx, Ly, Lz]：Lambertian 漫反射下与真实主光方向严格线性共线，绝无 2 阶边界角过冲！
+ const l1=[0,1,2].map(c=>[coeffs[c][3],coeffs[c][1],coeffs[c][2]]);
+ const lx=l1[0][0]+l1[1][0]+l1[2][0];
+ const ly=l1[0][1]+l1[1][1]+l1[2][1];
+ const lzRaw=l1[0][2]+l1[1][2]+l1[2][2];
+ const l1Norm=Math.hypot(lx,ly,Math.max(0,lzRaw))||1e-5;
+ const lz=Math.max(lzRaw,l1Norm*.55);
+ // 连续物理主灯方位（-68°..+68°）与合理棚拍仰角（16°..52°），不再卡死在网格边界角
+ const keyAz=clamp(round(Math.atan2(lx,lz)*180/Math.PI),-68,68);
+ const keyEl=clamp(round(28+28*(ly/l1Norm)),16,52);
+ const dirs=[];
+ for(let az=-72;az<=72;az+=6){
+   const a=az*Math.PI/180;
+   for(let el=10;el<=56;el+=4){
+     const e=el*Math.PI/180,ce=Math.cos(e);
+     const d=[Math.sin(a)*ce,Math.sin(e),Math.cos(a)*ce];
+     dirs.push({az,el,d,rgb:evalSH(coeffs,d[0],d[1],d[2])});
+   }
+ }
+ // 10% 分位估计漫反射环境底光
+ const amb=[0,1,2].map(c=>{
+   const arr=dirs.map(p=>p.rgb[c]).sort((x,y)=>x-y);
+   return arr[Math.floor(arr.length*.10)]*.85;
+ });
+ const rem=dirs.map(p=>p.rgb.map((v,c)=>Math.max(0,v-amb[c])));
+ const lights=[];
+ const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ function pickPeak(minDeg){
+   let best=-1,bestScore=0,bestE=0;
+   for(let i=0;i<dirs.length;i++){
+     const {az,el,d}=dirs[i];
+     if(lights.some(L=>L.d&&Math.acos(clamp(dot(d,L.d),-1,1))*180/Math.PI<minDeg))continue;
+     const e=Math.hypot(rem[i][0],rem[i][1],rem[i][2]);
+     // 平滑内推窗压制 2 阶二次多项式在矩形四角（±72°, 10°/56°）的过冲
+     const azWin=Math.exp(-((az/68)**4)*.38);
+     const elWin=Math.exp(-(((el-30)/24)**4)*.45);
+     const score=e*azWin*elWin;
+     if(score>bestScore){bestScore=score;bestE=e;best=i}
+   }
+   return best<0?null:{idx:best,energy:bestE,rgb:rem[best].slice(),...dirs[best]};
+ }
+ function subtract(peak){
+   const peakRgb=peak.rgb;
+   for(let i=0;i<dirs.length;i++){
+     const c=dot(dirs[i].d,peak.d);
+     const k=clamp(.3125+.5*c+.1875*(2*c*c-1),0,1);
+     for(let ch=0;ch<3;ch++)rem[i][ch]=Math.max(0,rem[i][ch]-peakRgb[ch]*k);
+   }
+ }
+ // 直接按 1 阶物理方向取主灯颜色与能量（若正前方本身足够亮则说明存在正面柔光面光填充，避免被两侧大面积彩光拉成极端正侧光）
+ let finalKeyAz=keyAz;
+ const frontRgb=evalSH(coeffs,0,.45,.89).map((v,c)=>Math.max(0,v-amb[c]));
+ const frontE=Math.hypot(...frontRgb);
+ const ka0=keyAz*Math.PI/180,ke=keyEl*Math.PI/180;
+ const keyE0=Math.hypot(...evalSH(coeffs,Math.sin(ka0)*Math.cos(ke),Math.sin(ke),Math.cos(ka0)*Math.cos(ke)).map((v,c)=>Math.max(0,v-amb[c])));
+ if(frontE>=keyE0*.60&&Math.abs(keyAz)>36){
+   finalKeyAz=round(keyAz*.48);
+ }
+ const ka=finalKeyAz*Math.PI/180;
+ const keyD=[Math.sin(ka)*Math.cos(ke),Math.sin(ke),Math.cos(ka)*Math.cos(ke)];
+ const keyRgbRaw=evalSH(coeffs,keyD[0],keyD[1],keyD[2]).map((v,c)=>Math.max(0,v-amb[c]));
+ const keyE=Math.hypot(...keyRgbRaw);
+ const key=keyE>1e-4?{az:finalKeyAz,el:keyEl,d:keyD,rgb:keyRgbRaw,energy:keyE}:pickPeak(0);
+ const hDiff=(a,b)=>{const d=Math.abs(a-b)%360;return d>180?360-d:d};
+ if(key&&key.energy>1e-4){
+   const meta=lightColorMeta(key.rgb);
+   lights.push({role:'主灯',angle:key.az,height:clamp(key.el,0,75),ev:0,energy:key.energy,linRgb:key.rgb,d:key.d,...meta});
+   subtract(key);
+   // 先提取前景球谐辅灯/色光（过滤掉同侧同色背景灯反打到人物身上的溢光，避免虚构多余辅灯）
+   const rimMetas=(rimHints||[]).map(r=>({r,m:lightColorMeta(r.linRgb)}));
+   let spillGuard=0;
+   while(lights.length<limit&&spillGuard<6){
+     spillGuard++;
+     const isSecond=lights.length===1;
+     const cand=pickPeak(maxLights>0?34:(isSecond?48:55));
+     if(!cand||cand.energy<=1e-5)break;
+     const ratio=cand.energy/key.energy;
+     const metaC=lightColorMeta(cand.rgb);
+     const isBgSpill=maxLights===0&&Math.abs(cand.az)>=30&&ratio<=1.05&&rimMetas.some(({r,m})=>{
+       if(Math.sign(r.angle)!==Math.sign(cand.az))return false;
+       const cDiff=colorAngleDeg(cand.rgb,r.linRgb);
+       const hd=hDiff(metaC.hue,m.hue);
+       return cDiff<28||(metaC.isRgb&&m.isRgb&&hd<52);
+     });
+     if(isBgSpill){subtract(cand);continue}
+     const minColorDiff=Math.min(...lights.map(L=>colorAngleDeg(cand.rgb,L.linRgb)));
+     const passAuto=isSecond
+       ?(ratio>=.22||(ratio>=.10&&minColorDiff>=22&&metaC.sat>=.26))
+       :(ratio>=.30||(ratio>=.26&&minColorDiff>=30&&metaC.isRgb));
+     // 若用户手动指定了更多灯数，放宽残差门槛，但先留出空位给 rimHints
+     const reserveForRim=Math.min(rimHints?.length||0,Math.max(0,limit-lights.length));
+     const forcedRoom=maxLights>0&&(lights.length+reserveForRim<limit)&&ratio>=.04;
+     if(!maxLights&&reserveForRim>=limit-lights.length)break;
+     if(!passAuto&&!forcedRoom)break;
+     const evDiff=clamp(-Math.log2(key.energy/Math.max(1e-5,cand.energy)),-5,0);
+     const role=minColorDiff>=22&&metaC.isRgb?'色光':(isSecond?'辅灯':'补光');
+     lights.push({role,angle:cand.az,height:clamp(cand.el,0,75),ev:+evDiff.toFixed(2),energy:cand.energy,linRgb:cand.rgb,d:cand.d,...metaC});
+     subtract(cand);
+   }
+   // 接纳轮廓光/背光/背景洗墙色光实测线索（HSV 色相明显不同的 RGB 灯允许更小夹角并存，防止紫光被相邻蓝灯吞掉）
+   for(const rim of (rimHints||[])){
+     if(lights.length>=limit)break;
+     const a=rim.angle*Math.PI/180,e=rim.height*Math.PI/180,d=[Math.sin(a)*Math.cos(e),Math.sin(e),Math.cos(a)*Math.cos(e)];
+     const metaR=lightColorMeta(rim.linRgb);
+     const tooClose=lights.some(L=>{
+       if(!L.d||lightTarget(rim)!==lightTarget(L))return false;
+       const deg=Math.acos(clamp(dot(d,L.d),-1,1))*180/Math.PI;
+       const cDiff=colorAngleDeg(rim.linRgb,L.linRgb);
+       const hd=hDiff(metaR.hue,L.hue||0);
+       if(rim.note&&metaR.isRgb&&(!L.isRgb||hd>=40))return false;
+       return deg<(cDiff>=18||hd>=16?16:34);
+     });
+     if(tooClose)continue;
+     const evDiff=clamp(-Math.log2(key.energy/Math.max(1e-5,rim.energy)),-4.5,1);
+     lights.push({role:rim.role||'轮廓',angle:rim.angle,height:clamp(rim.height,0,75),ev:+evDiff.toFixed(2),energy:rim.energy,linRgb:rim.linRgb,d,note:rim.note||'',...metaR});
+   }
+   // 若用户强制指定了更多灯数且仍未满，再从残差补充至目标数量（保持最小 36° 间隔防重叠）
+   while(maxLights>0&&lights.length<limit){
+     const cand=pickPeak(36);
+     if(!cand||cand.energy<=1e-5)break;
+     const metaC=lightColorMeta(cand.rgb);
+     const evDiff=clamp(-Math.log2(key.energy/Math.max(1e-5,cand.energy)),-5,0);
+     lights.push({role:metaC.isRgb?'色光':'补光',angle:cand.az,height:clamp(cand.el,0,75),ev:+evDiff.toFixed(2),energy:cand.energy,linRgb:cand.rgb,d:cand.d,...metaC});
+     subtract(cand);
+   }
+ }
+ const ambMeta=lightColorMeta(amb),ambEnergy=Math.hypot(...amb);
+ const keyEnergy=lights[0]?.energy||1;
+ const fillLight=lights[1];
+ const fillRatio=fillLight?clamp(Math.abs(fillLight.ev),0,5):clamp(Math.log2((keyEnergy+ambEnergy)/Math.max(1e-4,ambEnergy)),0,5);
+ return {
+   coeffs,lights,
+   ambient:{linRgb:amb,energy:ambEnergy,...ambMeta},
+   rgbMode:lights.some(l=>l.isRgb),
+   mainAngle:lights[0]?lights[0].angle:0,
+   mainHeight:lights[0]?lights[0].height:35,
+   fillRatio:+clamp(round(fillRatio*4)/4,0,5).toFixed(2)
+ };
+}
+function renderLightProbeDataUrl(coeffs,size=72){
+ if(!coeffs)return '';
+ const c=document.createElement('canvas');c.width=c.height=size;
+ const ctx=c.getContext('2d'),img=ctx.createImageData(size,size),d=img.data;
+ const buf=new Float32Array(size*size*3);
+ let maxV=1e-5;
+ for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+   const nx=(i+.5)/(size/2)-1,ny=1-(j+.5)/(size/2),r2=nx*nx+ny*ny;
+   if(r2>1)continue;
+   const nz=Math.sqrt(1-r2),rgb=evalSH(coeffs,nx,ny,nz),p=(j*size+i)*3;
+   buf[p]=rgb[0];buf[p+1]=rgb[1];buf[p+2]=rgb[2];
+   if(rgb[0]>maxV)maxV=rgb[0];if(rgb[1]>maxV)maxV=rgb[1];if(rgb[2]>maxV)maxV=rgb[2];
+ }
+ const gain=.92/maxV;
+ for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+   const nx=(i+.5)/(size/2)-1,ny=1-(j+.5)/(size/2),r2=nx*nx+ny*ny;
+   const k=(j*size+i)*4;
+   if(r2>1){d[k+3]=0;continue}
+   const edge=clamp((1-Math.sqrt(r2))*size*.65);
+   const p=(j*size+i)*3;
+   d[k]=enc(clamp(buf[p]*gain));d[k+1]=enc(clamp(buf[p+1]*gain));d[k+2]=enc(clamp(buf[p+2]*gain));d[k+3]=round(255*edge);
+ }
+ ctx.putImageData(img,0,0);
+ const out=c.toDataURL('image/png');c.width=1;return out;
+}
+// 通用图像（非人像/无 AI 时）RGB 球谐布光估计：将选区/主体中心映射到半球代理做三通道球谐拟合。
+// 通用物理线索补充：1）网格峰值高光打穿/透背强光核；2）左右冷/紫红双色簇独立分离（防止蓝光与品红/粉紫互相稀释）。
+// Overlapping hue windows keep adjacent pink and blue casts separate. A
+// clothing sample can reinforce a background cue, never create one by itself.
+// The side of the stand does not specify the surface being lit. In
+// particular, older saved rigs may tag a backlight as layer "背景".
+function lightTarget(l){
+ if(l.role==='背景'||!l.role&&l.layer==='背景')return '背景';
+ if(l.role==='轮廓'||l.role==='背光')return l.role;
+ return '主体';
+}
+function lightDistance(l,i){
+ const fallback=lightTarget(l)!=='主体'?2.05:i===0?1.72:1.58;
+ return Number.isFinite(l.dist)?clamp(l.dist,.85,3.2):fallback;
+}
+function lightAim(l){
+ const role=lightTarget(l);
+ const y=role==='背景'?1.12:role==='背光'?1.55:role==='轮廓'?1.24:1.38;
+ return Number.isFinite(l.aimY)?clamp(l.aimY,.1,2.7):y;
+}
+const headAxes=[['headYaw','左右转向',180],['headPitch','上下俯仰',90],['headRoll','绕光轴旋转',180]];
+function headAngle(l,key){
+ const max=key==='headPitch'?90:180;
+ return Number.isFinite(l[key])?clamp(Math.round(l[key]),-max,max):0;
+}
+function setHeadAngle(l,key,value){
+ l[key]=value;
+ const angle=headAngle(l,key);
+ if(angle)l[key]=angle;else delete l[key];
+}
+function wrapHeadAngle(value){
+ return value>180||value< -180?((value+180)%360+360)%360-180:value;
+}
+function lightGeometry(l){
+ const head={};
+ for(const [key] of headAxes)if(headAngle(l,key))head[key]=headAngle(l,key);
+ return {...head,...(Number.isFinite(l.dist)?{dist:lightDistance(l,0)}:{}),
+   ...(Number.isFinite(l.aimY)?{aimY:lightAim(l)}:{})};
+}
+function rimEvidence(p,rect,seg){
+ if(!seg?.masks?.[0])return [];
+ // A skin-toned still life can be labelled as skin. Require independent
+ // foreground support from hair or clothing before inferring a portrait rim.
+ const [background,hair,,,clothing]=seg.masks;
+ if(hair&&clothing){
+   let support=0;
+   for(let i=0;i<background.length;i++)if(hair[i]>150||clothing[i]>150)support++;
+   if(support<background.length*.001)return [];
+ }
+ const [l,t,r,b]=rect||[0,0,p.w,p.h],w=r-l,h=b-t;
+ const [sl,st,sr,sb]=seg.rect;
+ function bg(x,y){
+   if(x<sl||x>=sr||y<st||y>=sb)return -1;
+   return seg.masks[0][Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl))]/255;
+ }
+ const step=Math.max(1,Math.floor(Math.max(w,h)/420));
+ const bins=Array.from({length:24},()=>({n:0,wall:0,contrast:0,rows:new Set(),rgb:[0,0,0]}));
+ for(let y=t+round(h*.09);y<t+h*.8;y+=step)for(let x=l;x<r;x+=step){
+   const u=(x-l)/w,side=u<.5?-1:1,k=(p.w*y+x)*4;
+   if(Math.abs(u-.5)<.065||Math.abs(u-.5)>.44)continue;
+   const R=p.d[k],G=p.d[k+1],B=p.d[k+2],hi=Math.max(R,G,B),d=hi-Math.min(R,G,B);
+   if(p.k[k/4]<136||d<18||d>hi*.64)continue;
+   const hue=(60*(hi===R?(G-B)/d:hi===G?2+(B-R)/d:4+(R-G)/d)+360)%360;
+   const q=bins[(side>0?12:0)+round(hue/30)%12];
+   const background=bg(x,y);
+   if(background>.64){q.wall++;continue}
+   if(background<0||background>.43)continue;
+   // Foreground adjacent to the outer contour, supported by a brighter
+   // edge than the surface a short distance inside the subject.
+   if(![.012,.029,.05].some(v=>bg(x+side*round(v*w),y)>.58))continue;
+   const inside=x-side*round(.047*w);
+   if(bg(inside,y)>.5||p.k[k/4]-p.k[y*p.w+inside]<9)continue;
+   const outside=clamp(x+side*round(.05*w),l,r-1);
+   q.contrast+=p.k[k/4]-p.k[y*p.w+outside];
+   q.n++;q.rows.add(Math.floor(12*(y-t)/h));
+   q.rgb[0]+=lin[R];q.rgb[1]+=lin[G];q.rgb[2]+=lin[B];
+ }
+ const hits=[];
+ for(const [i,q] of bins.entries()){
+   const other=bins[(i+12)%24];
+   if(q.rows.size<2||q.n<Math.max(6,h/step*.035)||q.wall<10||q.wall<1.5*other.wall||q.n<=other.n*1.2)continue;
+   const rgb=q.rgb.map(v=>v/q.n),m=lightColorMeta(rgb);
+   if(!m.isRgb)continue;
+   const side=i<12?-1:1;
+   hits.push({role:'轮廓',angle:side*106,height:24,energy:.65*Math.hypot(...rgb),linRgb:rgb,hue:m.hue,local:true,
+     edgeContrast:q.contrast/q.n,support:q.n,priority:(q.n-other.n)*Math.min(2,q.wall/(other.wall+1)),
+     note:(side>0?'右':'左')+'侧人物边缘连续出现'+m.label+'亮边，推测为轮廓光。'});
+ }
+ return hits.sort((a,b)=>b.priority-a.priority).filter((v,i,all)=>!all.slice(0,i).some(o=>o.angle===v.angle));
+}
+function sceneColorCues(p,boxRect,seg=null){
+ const [l,t,r,b]=boxRect||[0,0,p.w,p.h],w=r-l,h=b-t;
+ if(w<24||h<24)return [];
+ const hasSeg=!!(seg?.masks?.[0]&&seg.w&&seg.h);
+ const [sl,st,sr,sb]=hasSeg?seg.rect:[0,0,1,1];
+ const step=Math.max(1,Math.floor(Math.max(w,h)/172));
+ const bins=Array.from({length:24},()=>({bg:0,cloth:0,w:0,rgb:[0,0,0],y:0,tiles:new Map(),fabric:new Map()}));
+ let n=0;
+ for(let y=t;y<b;y+=step)for(let x=l;x<r;x+=step){
+   n++;
+   const u=(x-l)/w,v=(y-t)/h,side=u<.5?0:1;
+   if(Math.abs(u-.5)<.075)continue;
+   const k=4*(p.w*y+x),R=p.d[k],G=p.d[k+1],B=p.d[k+2];
+   const hi=Math.max(R,G,B),lo=Math.min(R,G,B),d=hi-lo;
+   // A single clipped channel still carries useful hue in the other two.
+   if(hi<64||d<22||d<hi*.135||lo>=228)continue;
+   let bg=Math.abs(u-.5)>.205,cloth=false;
+   if(hasSeg){
+     if(x<sl||x>=sr||y<st||y>=sb)continue;
+     const mi=Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl));
+     const cp=seg.masks[4]?.[mi]||0;
+     bg=seg.masks[0][mi]>=128&&cp<90;
+     cloth=cp>=128&&hi>=130;
+   }
+   if(!bg&&!cloth)continue;
+   const hue=(60*(hi===R?(G-B)/d:hi===G?2+(B-R)/d:4+(R-G)/d)+360)%360;
+   const tile=Math.floor(u*10)+10*Math.floor(v*10);
+   for(const j of [Math.floor(hue/30),Math.floor(hue/30)+1]){
+     const a=1-Math.abs(j*30-hue)/30;
+     if(a<.08)continue;
+     const q=bins[side*12+j%12],tiles=bg?q.tiles:q.fabric;
+     tiles.set(tile,(tiles.get(tile)||0)+a);
+     if(bg)q.bg+=a;else q.cloth+=a;
+     const weight=a*Math.min(.45,d/hi)*(hi/255)*(hi>=252?.76:1)*(bg?1:.28);
+     q.w+=weight;q.y+=v*weight;
+     q.rgb[0]+=lin[R]*weight;q.rgb[1]+=lin[G]*weight;q.rgb[2]+=lin[B]*weight;
+   }
+ }
+ const candidates=[];
+ for(const [i,q] of bins.entries()){
+   const cells=[...q.tiles].filter(([,m])=>m>=Math.max(2,n*.0007)).map(([k])=>k);
+   if(cells.length<3)continue;
+   const linked=[...q.fabric].filter(([k,m])=>m>=Math.max(2,n*.00035)&&cells.some(c=>
+     Math.abs(c%10-k%10)<=1&&Math.abs(Math.floor(c/10)-Math.floor(k/10))<=1)).length>=2;
+   const other=bins[(i+12)%24],contrast=q.bg/(other.bg+n*.002);
+   // A local cast may cover only a few percent of a high-key background.
+   const local=cells.length>=4&&contrast>=2.1;
+   if(q.bg<n*(linked?.005:local?.009:.018)||(!linked&&q.bg<n*.034&&contrast<1.65))continue;
+   const rgb=q.rgb.map(v=>v/q.w),meta=lightColorMeta(rgb);
+   if(!meta.isRgb)continue;
+   const side=i<12?-1:1,meanY=q.y/q.w;
+   // Prefer the distinctive end of a gradient over the shared ambient hue.
+   const strength=Math.pow(q.w,.32)*(linked?1.5:1)*clamp(contrast,.5,3.5);
+   candidates.push({role:'背景',local,angle:side*(linked?112:136),height:meanY>.55?18:25,
+     linRgb:rgb,energy:Math.hypot(...rgb)*.90,hue:meta.hue,sat:meta.sat,linked,strength,
+     note:(side>0?'右':'左')+'侧'+(linked?'背景与相邻衣物':'多处背景')+'呈'+meta.label+'，推测为染光，也可能来自反射或后期。'});
+ }
+ const kept=[];
+ for(const c of candidates){
+   const opposite=candidates.filter(o=>o.angle*c.angle<0).sort((a,b)=>b.strength-a.strength)[0];
+   if(opposite&&c.local){
+     const distance=Math.abs((opposite.hue-c.hue+540)%360-180);
+     c.priority=c.strength*clamp((distance/35)**2,.7,4.0);
+   }
+ }
+ for(const c of candidates.sort((a,b)=>(b.priority||b.strength)-(a.priority||a.strength))){
+   const same=kept.filter(x=>x.angle*c.angle>0);
+   if(same.length>=2||same.length&&c.strength<same[0].strength*.22)continue;
+   if(kept.some(x=>Math.abs((x.hue-c.hue+540)%360-180)<(x.angle*c.angle>0?56:30)))continue;
+   kept.push(c);
+ }
+ return kept;
+}
+// A hue is a candidate, not proof of another emitter. Use the same
+// decision for the planar, depth and numerical passes.
+// Tiny foreground islands or weak skin/clothing guesses without a head
+// can give a blank wall more weight than the subject in the SH solve.
+function reliableLightMask(seg){
+ if(!seg?.masks?.[0])return false;
+ const [bg,hair,body,face,cloth]=seg.masks;
+ let n=0,person=0,head=0,garment=0;
+ for(let i=0;i<bg.length;i+=7){
+   n++;
+   if(bg[i]>80)continue;
+   if(hair?.[i]>155||face?.[i]>155)head++;
+   if(cloth?.[i]>200)garment++;
+   if(Math.max(hair?.[i]||0,body?.[i]||0,face?.[i]||0,cloth?.[i]||0)>155)person++;
+ }
+ return person>=n*.02&&(head>=n*.003||garment>=n*.12);
+}
+function studyBackdrop(p,rect,seg=null,grid=null){
+ const cues=sceneColorCues(p,rect,seg);
+ if(!cues.length)return null;
+ const [l,t,r,b]=rect||[0,0,p.w,p.h],w=r-l,h=b-t;
+ const semantic=seg?.masks?.[0],W=56,H=48;
+ const cells=new Array(W*H),sides=[[],[]];
+ for(let j=0;j<H*.83;j++)for(let i=0;i<W;i++){
+   const u=(i+.5)/W,v=(j+.5)/H;
+   const x=l+Math.floor(w*u),y=t+Math.floor(h*v);
+   if(semantic){
+     const [x0,y0,x1,y1]=seg.rect;
+     if(x<x0||x>=x1||y<y0||y>=y1)continue;
+     const idx=Math.floor((y-y0)*seg.h/(y1-y0))*seg.w+Math.floor((x-x0)*seg.w/(x1-x0));
+     if(semantic[idx]<165)continue;
+   }else if(Math.abs(u-.5)<.21)continue;
+   if(grid&&!grid.weakMask&&!semantic&&grid.sm[Math.floor(v*grid.dh)*grid.dw+Math.floor(u*grid.dw)]>grid.fgCut)continue;
+   const k=(y*p.w+x)*4,rgb=[p.d[k],p.d[k+1],p.d[k+2]];
+   const peak=Math.max(...rgb);
+   if(peak<16)continue;
+   const cell={i,j,rgb,peak};
+   cells[j*W+i]=cell;sides[Number(u>.5)].push(cell);
+ }
+ const ambient=[],lights=[],wall=[null,null];
+ for(const [side,samples] of sides.entries()){
+   if(samples.length<24)continue;
+   // Require the estimated material to span the upper and lower margins.
+   // A red prop in front of a grey backdrop must not repaint the whole room.
+   const bounds=samples.filter(c=>c.j<6||c.j>=34);
+   if(bounds.length<12)continue;
+   const base=[0,1,2].map(k=>bounds.map(c=>c.rgb[k]).sort((a,b)=>a-b)[Math.floor(bounds.length*.42)]);
+   const rgb=base.map(n=>lin[n]),meta=lightColorMeta(rgb);
+   const match=c=>colorAngleDeg(c.rgb.map(n=>lin[n]),rgb)<16;
+   const consistent=samples.filter(match);
+   const broad=consistent.length>=samples.length*.34&&[c=>c.j<6,c=>c.j>=34].every(test=>{
+     const edge=bounds.filter(test);
+     return edge.length>=5&&edge.filter(match).length>=edge.length*.45;
+   });
+   const angle=side?136:-136;
+   if(broad&&meta.sat>=.13&&Math.max(...base)>=48){
+     wall[side]=rgb;
+     if(meta.isRgb&&!ambient.some(c=>colorAngleDeg(c.linRgb,rgb)<18))
+       ambient.push({angle,height:22,role:'背景',linRgb:rgb,hue:meta.hue,note:'大面积背景色，均匀洗墙光仍有可能。'});
+   }
+   const possible=cues.find(c=>Number(c.angle>0)===side);
+   const label=side?'右':'左';
+   let spot;
+   for(const hi of [0,1,2]){
+     const rise=c=>c.rgb[hi]-base[hi];
+     const ordered=samples.filter(c=>rise(c)>30&&c.peak>=65&&
+       colorAngleDeg(c.rgb.map(n=>lin[n]),rgb)>16).sort((a,b)=>rise(b)-rise(a));
+     if(ordered.length<6)continue;
+     let hits=0;
+     for(const center of ordered.slice(0,24)){
+       for(const radius of [5,10,16]){
+         let rays=0,opposed=false;
+         for(const [dx,dy] of [[1,0],[0,1],[1,1],[1,-1]]){
+           let pair=0;
+           for(const sign of [1,-1]){
+             const at=d=>{
+               const x=center.i+sign*dx*d,y=center.j+sign*dy*d;
+               return x<0||x>=W?null:cells[y*W+x];
+             };
+             const edge=at(radius),mid=at(round(radius*.55));
+             if(!edge||!mid||!at(round(radius*.25))||!at(round(radius*.8)))continue;
+             const drop=rise(center)-rise(edge),half=rise(center)-rise(mid);
+             if(drop<24||half<drop*.12||half>drop*.88)continue;
+             if(colorAngleDeg(center.rgb,edge.rgb)<6||center.rgb.reduce((n,v,k)=>n+v-edge.rgb[k],0)<26)continue;
+             rays++;pair++;
+           }
+           if(pair===2)opposed=true;
+         }
+         if(opposed&&rays>=4){hits++;break}
+       }
+       if(hits>=3)break;
+     }
+     if(hits<3)continue;
+     const delta=ordered[0].rgb.map((n,k)=>Math.max(0,lin[n]-rgb[k]));
+     const m=lightColorMeta(delta),energy=Math.hypot(...delta);
+     if(!m.isRgb||spot&&spot.energy>=energy)continue;
+     spot={angle,height:25,role:'背景',linRgb:delta,energy,hue:m.hue,
+       note:label+'侧有渐变亮斑，已扣除估计墙色，推测为独立背景灯。'};
+   }
+   if(spot)lights.push(spot);
+   else if(!broad&&possible)ambient.push(possible);
+ }
+ return {ambient,lights,wall};
+}
+function detectSceneExtraLights(p,boxRect,seg=null,study=studyBackdrop(p,boxRect,seg)){
+ const [l,t,r,b]=boxRect||[0,0,p.w,p.h];
+ const rw=r-l,rh=b-t;if(rw<24||rh<24)return [];
+ const hasSeg=!!(seg?.masks?.[0]&&seg.w&&seg.h);
+ const [sl,st,sr,sb]=hasSeg?seg.rect:[0,0,1,1];
+ const srw=Math.max(1,sr-sl),srh=Math.max(1,sb-st);
+ const segAt=(px,py,cls)=>{
+   if(!hasSeg||px<sl||px>=sr||py<st||py>=sb)return -1;
+   const mx=clamp(Math.floor((px-sl)*seg.w/srw),0,seg.w-1),my=clamp(Math.floor((py-st)*seg.h/srh),0,seg.h-1);
+   return seg.masks[cls][my*seg.w+mx]/255;
+ };
+ const step=Math.max(2,round(Math.max(rw,rh)/96));
+ // 6x4 网格定位最密集的高光打穿光核（避免左上零星亮边把右后强白光重心拉偏到左侧）
+ const GW=6,GH=4,blowGrid=Array.from({length:GW*GH},()=>({n:0,x:0,y:0,r:0,g:0,b:0}));
+ let totalN=0,bgYsum=0,bgYn=0;
+ for(let y=t;y<b;y+=step)for(let x=l;x<r;x+=step){
+   totalN++;
+   const k=y*p.w+x,j=k*4,dr=p.d[j],dg=p.d[j+1],db=p.d[j+2];
+   const nx=(x-l)/rw,ny=(y-t)/rh;
+   const hi=Math.max(dr,dg,db);
+   const isBgMask=hasSeg?(segAt(x,y,0)>=.45):(nx<.25||nx>.75||ny<.25);
+   if(isBgMask&&hi<240){bgYsum+=.2126*lin[dr]+.7152*lin[dg]+.0722*lin[db];bgYn++}
+   if(dr>=244&&dg>=244&&db>=244&&ny<.44){
+     // 穿光背光只采上半区非皮肤/非服装区域（纯背景、发丝或透光道具），绝不采下半身皮肤/锁骨/裙摆高光
+     let allowBlow=false;
+     if(hasSeg){
+       const skinP=Math.max(segAt(x,y,2),segAt(x,y,3)),clP=segAt(x,y,4);
+       allowBlow=skinP<.15&&clP<.20;
+     }else{
+       allowBlow=nx<.26||nx>.74||ny<.26;
+     }
+     if(allowBlow){
+       const gx=clamp(Math.floor(nx*GW),0,GW-1),gy=clamp(Math.floor(ny*GH),0,GH-1);
+       const cell=blowGrid[gy*GW+gx];
+       cell.n++;cell.x+=nx;cell.y+=ny;cell.r+=lin[dr];cell.g+=lin[dg];cell.b+=lin[db];
+     }
+   }
+ }
+ const extras=[];
+ // 1. 找最密集的 2x2 邻域高光打穿光核（精准锁定右后或左后穿光主轴）
+ let bestBlow=null;
+ for(let gy=0;gy<GH-1;gy++)for(let gx=0;gx<GW-1;gx++){
+   let n=0,sx=0,sy=0,sr=0,sg=0,sb=0;
+   for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+     const c=blowGrid[(gy+dy)*GW+(gx+dx)];
+     n+=c.n;sx+=c.x;sy+=c.y;sr+=c.r;sg+=c.g;sb+=c.b;
+   }
+   if(n>=(bestBlow?.n||0))bestBlow={n,sx,sy,sr,sg,sb};
+ }
+ const bgMeanY=bgYn?bgYsum/bgYn:.25;
+ const blowMeanY=bestBlow&&bestBlow.n?(.2126*bestBlow.sr+.7152*bestBlow.sg+.0722*bestBlow.sb)/bestBlow.n:0;
+ // 必须同时满足：纯背景穿光面积 >= 1.8% 且显著亮于周围背景均值（避免把局部饰品反光或普通亮背景当成固定背光）
+ if(bestBlow&&totalN&&bestBlow.n/totalN>=.009&&blowMeanY>bgMeanY*1.25){
+   const cx=bestBlow.sx/bestBlow.n,cy=bestBlow.sy/bestBlow.n,dx=cx-.5;
+   const sideSign=dx>=0?1:-1;
+   const ang=round(sideSign*clamp(174-Math.abs(dx)*110,128,176));
+   const elev=clamp(round((1-cy)*55),16,60);
+   const linRgb=[bestBlow.sr/bestBlow.n,bestBlow.sg/bestBlow.n,bestBlow.sb/bestBlow.n];
+   extras.push({role:'背光',angle:ang,height:elev,linRgb,energy:Math.hypot(...linRgb)*1.2,
+     note:(ang>0?'右':'左')+'上方有集中白色亮区，推测为头肩背光，也可能是背景透光。'});
+ }
+ extras.push(...rimEvidence(p,boxRect,seg),...(study?.lights||[]));
+ return extras;
+}
+function estimateSceneLighting(p,boxRect,maxLights=0,study=studyBackdrop(p,boxRect),seg=null){
+ const [l,t,r,b]=boxRect||[0,0,p.w,p.h];
+ const rw=r-l,rh=b-t;if(rw<16||rh<16)return null;
+ const segActive=study&&seg?.masks?.[0]?.some(v=>v<128);
+ const cx=l+rw/2,cy=t+rh/2,rx=rw*.44,ry=rh*.44;
+ const step=Math.max(2,round(Math.max(rw,rh)/44));
+ const samples=[];
+ for(let y=t;y<b;y+=step)for(let x=l;x<r;x+=step){
+   const nx=(x-cx)/rx,ny=(cy-y)/ry,r2=nx*nx+ny*ny;
+   if(r2>.94)continue;
+   const nz=Math.sqrt(Math.max(.04,1-r2));
+   const k=y*p.w+x,j=k*4;
+   const dr=p.d[j],dg=p.d[j+1],db=p.d[j+2];
+   // Estimate the subject separately when substantial coloured side regions
+   // are present. Prefer the actual foreground over the unmasked centre.
+   if(!maxLights&&study){
+     if(segActive){
+       const [sl,st,sr,sb]=seg.rect;
+       if(x<sl||y<st||x>=sr||y>=sb||seg.masks[0][Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl))]>127)continue;
+     }else if(Math.abs(nx)>.45)continue;
+   }
+   if(Math.max(dr,dg,db)>=253||Math.max(dr,dg,db)<=3)continue;
+   const w=.35+.65*(1-r2*.5);
+   samples.push({n:[nx,ny,nz],rgb:[lin[dr],lin[dg],lin[db]],w});
+ }
+ const sh=solveRgbSH(samples,[1,1,1]);
+ if(!sh)return null;
+ const extras=detectSceneExtraLights(p,boxRect,seg,study);
+ return {...decomposeLights(sh.coeffs,extras,maxLights),fit:sh.fit,count:sh.count,source:'画面 RGB 球谐'};
 }

@@ -1,0 +1,30 @@
+#duo .refCaption{display:flex;align-items:center;background:#29222a;color:var(--gold)}
+#tagB{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#cropDialog{width:min(730px,94vw);max-height:95dvh;padding:18px;overflow:auto}
+#cropDialog form{margin:0 0 12px;justify-content:space-between}
+#cropDialog .row{gap:8px;margin-top:14px;justify-content:flex-start}
+#cropDialog .row>:last-child{margin-left:auto}
+#cropSize{font:600 13px var(--mono);color:var(--accent);white-space:nowrap}
+#cropHint{font-size:13px;color:var(--sub);margin:12px 0 8px}
+#cropStage{background:#070b13;border:1px solid var(--line);border-radius:12px;overflow:hidden;padding:18px}
+#cropImage{position:relative;margin:auto;width:min(100%,calc(var(--ratio) * clamp(145px,54dvh,650px)));touch-action:none;user-select:none;cursor:crosshair}
+#cropCanvas{display:block;width:100%;height:auto}
+#cropRect{position:absolute;cursor:move;box-shadow:0 0 0 100vmax #010613b5,inset 0 0 0 1.5px var(--accent)}
+#cropRect:before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent calc(100% - 1px),#ffffff60 0) 0 0/33.333% 100%,linear-gradient(transparent calc(100% - 1px),#ffffff60 0) 0 0/100% 33.333%;pointer-events:none}
+#cropRect i{position:absolute;width:28px;height:28px;transform:translate(-50%,-50%);align-items:center;justify-content:center}
+#cropRect i:after{content:"";background:var(--accent);border:1px solid #062039;border-radius:3px;width:10px;height:10px;box-shadow:0 1px 4px #0007;pointer-events:none}
+#cropMargins{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#cropMargins label{display:flex;gap:6px;align-items:center;color:var(--sub);font-size:13px}
+#cropMargins input{min-width:0;width:100%;padding:7px;border-radius:7px;background:#0b1323;border:1px solid #314562;color:#fff;font-family:var(--mono)}
+#cropMargins input:focus{outline:1px solid var(--accent)}
+@media(max-width:840px){
+
+ .paired #duo.landscapes .refCaption{max-width:75%}
+ #cropDialog{padding:12px}
+ #cropDialog .row{gap:5px}
+ #cropDialog .row button{font-size:13px;padding:9px 8px}
+ #cropMargins label{flex-direction:column;gap:3px}
+ #cropMargins input{font-size:16px;padding:6px 3px;text-align:center}
+ #cropSize{font-size:11px}
+ #cropImage{width:min(100%,calc(var(--ratio) * clamp(125px,100dvh - 380px,460px)))}
+}

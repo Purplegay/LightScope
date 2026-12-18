@@ -27,5 +27,7 @@ const timeout=setTimeout(()=>{console.log('timeout');chrome.kill();process.exit(
  const target=all.find(t=>t.url.endsWith("LightScope-Web.html"));
  if(!target)throw Error('No app');
  sid=(await call('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
+ require('node:assert/strict').equal(await js('page===6 && !!$("rig")'),true);
+ await js('change(0)');
  const value=await js('document.querySelector("#reading .gold").textContent');console.log(value);require('node:assert/strict').equal(value,'-3.57 EV');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{clearTimeout(timeout);chrome.kill()});

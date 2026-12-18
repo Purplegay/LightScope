@@ -1,0 +1,30 @@
+
+.withAI nav button:last-child:not(.active){color:#b7adff}
+.ai-tags button{min-height:36px;padding-inline:9px}
+.ai-mark{display:inline-flex;gap:6px;align-items:center}
+.ai-stat{border-left:2px solid var(--accent);padding-left:10px}
+.ai-zones button{display:grid;grid-template-columns:20px 1fr auto;gap:7px;text-align:left;padding:8px 10px;font-size:13px}
+.ai-zones .chip{width:18px;height:18px}
+.ai-zones button b{font-size:11px}
+.ai-zones .row{gap:6px}
+@media(max-width:840px) and (orientation:portrait),(max-width:690px){
+ .withAI nav button{width:11.111%;font-size:10px}
+ .withAI nav button i svg{width:19px;height:19px}
+ .withAI .bar:has(#modes button:nth-child(4)) .seg button{padding-inline:6px}
+}
+@media(max-width:385px){.withAI .bar:has(#modes button:nth-child(4)){padding-right:6px}.withAI .bar:has(#modes button:nth-child(4))~#strip #tray{display:none}}
+
+#sheet[data-page="8"] .seg .sel{box-shadow:inset 0 0 0 1px #367080;color:var(--accent);background:#193249}
+#sheet[data-page="8"] .seg button{padding-inline:5px}
+@media(min-width:841px){.withAI nav{gap:3px}.withAI nav button{height:clamp(49px,calc((100dvh - 128px)/9),72px)}}
+#portraitTint{display:grid;gap:9px;padding:12px 14px;border:1px solid #2e425e;background:#101c2e;border-radius:12px}
+#portraitTint .row label{margin-left:auto;display:flex;align-items:center;gap:7px;cursor:pointer;background:#0a1422;border:1px solid #344a68;border-radius:8px;padding:3px 9px 3px 4px;font:13px var(--mono)}
+#portraitColor{border:0;background:transparent;width:28px;height:26px;cursor:pointer;padding:0}
+#portraitColor::-webkit-color-swatch-wrapper{padding:2px}
+#portraitColor::-webkit-color-swatch{border:0;border-radius:5px}
+.portraitSwatches{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+#portraitTint .portraitSwatches button{background:var(--tint);border:2px solid #101c2e;border-radius:8px;min-height:32px;padding:0}
+#portraitTint .portraitSwatches [aria-pressed=true]{box-shadow:0 0 0 1.5px #edfbff}
+#portraitTint>label{display:grid;grid-template-columns:1fr auto;font-size:13px}
+#portraitTint output{color:var(--accent);font-family:var(--mono)}
+#portraitTint input[type=range]{grid-column:1/-1}

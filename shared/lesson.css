@@ -1,0 +1,56 @@
+
+.lesson{display:grid;grid-template-columns:100%;gap:10px}
+.lesson .sourceNote{overflow-wrap:anywhere}
+.lesson details{padding:12px;background:#101d30}
+.lesson summary{font-size:14px;cursor:pointer}
+.lesson summary b{font:600 12px var(--mono);letter-spacing:1px;color:var(--accent);margin-right:9px}
+.lesson details p{color:#c6d7ea;overflow-wrap:anywhere;padding-block:5px}
+.lesson details p+p{border-top:1px solid #26354b}
+.lesson [data-do=acrPreview]{background:linear-gradient(110deg,#18495b,#273357);color:#b6f7ff;border-color:#417990;padding:12px}
+#acr{width:min(980px,96vw);max-height:96dvh;padding:20px;overflow:auto}
+#acr form{margin-bottom:8px}
+.acrBody{display:grid;grid-template-columns:1.45fr 1fr;gap:14px;align-items:start}
+#acrTabs{display:flex;gap:6px;flex-wrap:wrap;margin-block:14px}
+#acrTabs button{padding:7px 12px;font-size:14px}
+#acrViewer{background:#090f19;padding:10px;border-radius:12px}
+#acrPhoto{width:100%;height:min(51dvh,480px);object-fit:contain;display:block}
+#acrViewer .row{margin-top:10px;font-size:13px}
+#acrSplit{flex:1;min-width:30px;width:auto;touch-action:pan-y}
+#acrValues{max-height:59dvh;overflow:auto;overscroll-behavior:contain}
+#acrValues section{background:#0e1728;border:1px solid #2c3c58;border-radius:12px;padding:13px;margin-bottom:10px}
+#acrValues h3{font-size:15px;margin:6px 0}
+#acrValues p{overflow-wrap:anywhere;line-height:1.7;margin-bottom:8px}
+.acrLine{display:grid;grid-template-columns:6em 1fr 3em;gap:6px;align-items:center;font-size:13px;padding:6px 0}
+.acrLine b{text-align:right;color:#cae3ff}
+.acrLine i{position:relative;background:#283954;height:6px;border-radius:9px}
+.acrLine i:before{position:absolute;content:"";left:50%;top:-3px;background:#97a8bb;height:12px;width:1px}
+.acrLine u{position:absolute;height:100%;border-radius:6px}
+.acrPlot{display:block;width:100%;max-height:220px;background:#090f1d;border-radius:8px;margin-bottom:10px}
+@media(max-width:720px){
+ #acr{padding:12px}
+ #acr h2{font-size:18px}
+ #acrTabs{margin-block:8px;gap:4px}
+ #acrTabs button{font-size:12px;padding:6px 8px}
+ .acrBody{grid-template-columns:100%;gap:8px}
+ #acrPhoto{height:24dvh}
+ #acrValues{max-height:31dvh}
+ #acrSource{font-size:12px}
+}
+
+.acrStats{display:grid;grid-template-columns:1.35fr repeat(var(--cols),1fr);gap:4px;font-size:12px;margin:10px 0}
+.acrStats span{color:var(--sub)}
+.acrStats b{text-align:right}
+.acrStats .result{color:var(--accent)}
+#acrCheck p{font-size:12px}
+#acrPhoto{height:min(39dvh,400px)}
+@media(max-width:720px){#acrPhoto{height:20dvh}#acrViewer{padding:7px}#acrValues{max-height:28dvh}#acrTabs{gap:3px}}
+
+.lesson u{text-decoration-line:underline;text-underline-offset:.23em;text-decoration-thickness:1px;text-decoration-skip-ink:auto}
+.lesson .term{text-decoration-color:#65ddf5;color:#d4f6ff}
+.lesson .amount{font-variant-numeric:tabular-nums;text-decoration-color:#dcaa6f;color:#ffd39c;white-space:nowrap}
+.lesson .numbers{border-color:#306276;background:linear-gradient(115deg,#10283a,#171e34)}
+.lesson .numbers p{line-height:1.96;font-size:13px}
+.lessonSwatches{display:inline-flex;gap:2px;vertical-align:-.15em;margin-right:7px;cursor:help;white-space:nowrap}
+.lessonSwatches i{width:1.08em;height:1.08em;border-radius:4px;box-shadow:inset 0 0 0 1px #ffffff57,0 0 0 1px #0004}
+.lessonSwatches+strong{color:color-mix(in srgb,var(--channel) 60%,white);font-weight:650;white-space:nowrap}
+.lesson p:has(.lessonSwatches){text-wrap:pretty}

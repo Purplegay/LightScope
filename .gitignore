@@ -44,3 +44,4 @@ LightScope*.json
 .idea/
 .DS_Store
 Thumbs.db
+/LightScope-AI.html

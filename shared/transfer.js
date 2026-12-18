@@ -1,0 +1,242 @@
+// Brightness-conditioned color transfer in decoded sRGB. All fits use full precision
+// until the final pixel write. RGB curves supply a small residual, never a second exposure.
+const colorTransfer=(()=>{
+ const edges=[0,12,28,48,72,96,120,144,168,184,196,208,216,224,232,240,244,248,252,256];
+ const centers=edges.slice(1).map((v,i)=>(edges[i]+v-1)/2);
+ const zone=new Uint8Array(256);
+ edges.slice(1).forEach((end,i)=>zone.fill(i,edges[i],end));
+ const profiles=new WeakMap(),masks=new WeakMap();
+ let last;
+ // Cache just one fit per live source. The weak key releases the full-size field
+ // on photo changes. Changes to crops, masks or references produce a new fit.
+ const fields=new WeakMap();
+ function rememberSkin(img,result){
+   const {w,h,rect,masks:[,,body,face]}=result;
+   const data=Uint8ClampedArray.from(body,(v,i)=>v+face[i]);
+   const [background,hair,,,cloth]=result.masks;
+   masks.set(img,{w,h,rect,data,background,hair,cloth});profiles.delete(img);
+ }
+ function probability(mask,channel,x,y){
+   if(!channel)return 0;
+   const {w,h,rect:[l,t,right,bottom]}=mask;
+   if(x<l||x>=right||y<t||y>=bottom)return 0;
+   const u=clamp((x-l+.5)*w/(right-l)-.5,0,w-1),v=clamp((y-t+.5)*h/(bottom-t)-.5,0,h-1);
+   const a=Math.floor(u),c=Math.floor(v),p=c*w+a,q=a<w-1?p+1:p,dy=c<h-1?w:0;
+   return ((channel[p]*(1-u+a)+channel[q]*(u-a))*(1-v+c)+(channel[p+dy]*(1-u+a)+channel[q+dy]*(u-a))*(v-c))/255;
+ }
+ function skinAt(mask,x,y,r,g,b){
+   if(mask){
+     const [l,t,r0,b0]=mask.rect;
+     if(x>=l&&x<r0&&y>=t&&y<b0)return probability(mask,mask.data,x,y);
+   }
+   // Soft color-only fallback. Reject strongly saturated reds and yellows.
+   const rg=r-g,gb=g-b;
+   return clamp((r-20)/36)*clamp((rg+1)/11)*clamp((r-b+3)/14)*
+     clamp((gb+17)/12)*clamp((rg*.92+24-gb)/22)*clamp((r*.57-rg)/34)*clamp((r*.68-r+b)/35);
+ }
+ const temperature=(r,g,b)=>clamp(round((r-b)*.55+(g-b)*.45),-96,96);
+ function split(hist){
+   // Soft two-centroid clustering on the red/yellow to blue axis.
+   let cool=-20,warm=20;
+   for(let iter=0;iter<6;iter++){
+     let left=0,right=0,n=0,m=0;
+     for(let i=0;i<hist.length;i++){
+       if(!hist[i])continue;
+       const v=i-96,d=(v-cool)**2+4,e=(v-warm)**2+4,w=d/(d+e);
+       left+=hist[i]*(1-w)*v;n+=hist[i]*(1-w);
+       right+=hist[i]*w*v;m+=hist[i]*w;
+     }
+     cool=clamp(n?left/n:-20,-75,-6);warm=clamp(m?right/m:20,6,75);
+   }
+   return Float32Array.from(hist,(_,i)=>{
+     const v=i-96;
+     return clamp(.5+.5*v/(v<0?-cool:warm));
+   });
+ }
+ function profile(img,rect){
+   const key=rect?.join(',')||'full',hit=profiles.get(img);
+   if(hit?.key===key)return hit;
+   const [l,t,right,bottom]=rect||[0,0,img.width,img.height],width=right-l,n=width*(bottom-t);
+   const mask=masks.get(img),d=img.data,temper=new Float64Array(193);
+   const groups=centers.map(()=>Array.from({length:8},()=>({n:0,r:0,g:0,b:0})));
+   const hist=Array.from({length:4},()=>new Uint32Array(256));
+   // A bounded stratified sample keeps a large set of references inexpensive.
+   const count=Math.min(196608,n),sample=new Uint32Array(count);
+   for(let s=0;s<count;s++){
+     const i=Math.floor((s+(n===count ? .5:((Math.imul(s,2654435761)>>>0)+.5)/4294967296))*n/count);
+     const j=4*((t+Math.floor(i/width))*img.width+l+i%width);
+     sample[s]=j;
+     const r=d[j],g=d[j+1],b=d[j+2];
+     hist[0][enc(.2126*lin[r]+.7152*lin[g]+.0722*lin[b])]++;
+     hist[1][r]++;hist[2][g]++;hist[3][b]++;
+     const temp=temperature(r,g,b);
+     if(Math.abs(temp)>=4)temper[96+temp]++;
+   }
+   const warm=split(temper);
+   function add(bin,w,r,g,b){
+     bin.n+=w;bin.r+=w*r;bin.g+=w*g;bin.b+=w*b;
+   }
+   for(const j of sample){
+     const r=d[j],g=d[j+1],b=d[j+2],i=j/4;
+     const k=enc(.2126*lin[r]+.7152*lin[g]+.0722*lin[b]);
+     const bins=groups[zone[k]];
+     add(bins[0],1,r,g,b);
+     const skin=skinAt(mask,i%img.width,Math.floor(i/img.width),r,g,b);
+     const color=clamp((Math.max(r,g,b)-Math.min(r,g,b)-4)/26);
+     const heat=warm[96+temperature(r,g,b)];
+     add(bins[1],(1-skin)*(1-color),r,g,b);
+     add(bins[2],(1-skin)*color*(1-heat),r,g,b);
+     add(bins[3],(1-skin)*color*heat,r,g,b);
+     add(bins[4],skin,r,g,b);
+     if(mask?.background){
+       const x=i%img.width,y=Math.floor(i/img.width);
+       add(bins[5],probability(mask,mask.background,x,y),r,g,b);
+       add(bins[6],probability(mask,mask.hair,x,y),r,g,b);
+       add(bins[7],probability(mask,mask.cloth,x,y),r,g,b);
+     }
+   }
+   for(const row of groups)for(const v of row)if(v.n)v.rgb=[v.r/v.n,v.g/v.n,v.b/v.n];
+   const p={key,mask,hist,groups,count,warm};
+   profiles.set(img,p);return p;
+ }
+ // Corresponding percentiles produce monotone points even when source values repeat.
+ // Interpolate the offsets, so a flat or clipped tail keeps its original gradation.
+ function fitCurve(a,targets,channel){
+   const quantiles=[0,.002,.01,.025,.05,.10,.16,.25,.36,.5,.64,.75,.84,.90,.94,.96,.975,.985,.993,.998,1];
+   function read(p){
+     const h=p.hist[channel];let i=0,sum=h[0];
+     return quantiles.map(q=>{
+       while(i<255&&sum<Math.max(1,q*p.count))sum+=h[++i];
+       return i;
+     });
+   }
+   const source=read(a),refs=targets.map(read),points=[];
+   source.forEach((x,i)=>{
+     const y=refs.reduce((v,r)=>v+r[i],0)/refs.length;
+     const prev=points.at(-1);
+     if(prev&&prev.x===x){prev.y+=(y-prev.y)/++prev.n}
+     else points.push({x,y,n:1});
+   });
+   const curve=new Float32Array(256),cap=channel?56:48;
+   let i=0;
+   for(let x=0;x<=255;x++){
+     while(i+1<points.length&&points[i+1].x<=x)i++;
+     const left=points[i],right=points[i+1]||left;
+     const amount=clamp((x-left.x)/(right.x-left.x||1));
+     curve[x]=clamp((left.y-left.x)*(1-amount)+(right.y-right.x)*amount,-cap,cap);
+   }
+   return curve;
+ }
+ function bias(rgb){
+   const y=.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+   return rgb.map(v=>v-y);
+ }
+ // A small exposure difference can put corresponding samples on opposite
+ // sides of a boundary. Only borrow an adjacent occupied bin, never a distant cast.
+ function nearest(p,i){
+   if(p.groups[i][0].n)return p.groups[i];
+   const left=p.groups[i-1],right=p.groups[i+1];
+   if(left?.[0].n&&right?.[0].n)return centers[i]-centers[i-1]<centers[i+1]-centers[i]?left:right;
+   return left?.[0].n?left:right?.[0].n?right:p.groups[i];
+ }
+ function zoneFit(a,targets,i,group){
+   const src=nearest(a,i),shift=[0,0,0];
+   for(const target of targets){
+     const dst=nearest(target,i);
+     if(!src[0].n||!dst[0].n)continue;
+     const from=src[group],to=dst[group];
+     // No reliable counterpart for skin: protect it rather than borrowing the background.
+     const weight=clamp(Math.min(from.n/Math.min(20,src[0].n*.12),to.n/Math.min(20,dst[0].n*.12)));
+     const fallback=bias(dst[0].rgb.map((v,c)=>v-src[0].rgb[c]));
+     const paired=weight?bias(to.rgb.map((v,c)=>v-from.rgb[c])):[0,0,0];
+     for(let c=0;c<3;c++){
+       const base=group>=4?0:fallback[c];
+       const limit=group===4?17:36;
+       shift[c]+=clamp(base+(paired[c]-base)*weight,-limit,limit)/targets.length;
+     }
+   }
+   return shift;
+ }
+ function fit(src,refs){
+   if(last&&src===last.src&&refs.length===last.refs.length&&refs.every((p,i)=>p===last.refs[i]))return last;
+   const targets=refs.length?refs:[src];
+   const [tone,...rgb]=[0,1,2,3].map(c=>fitCurve(src,targets,c));
+   for(const channel of rgb)for(let v=0;v<256;v++)channel[v]=clamp(channel[v]-tone[v],-28,28);
+   const knots=centers.map((_,i)=>[1,2,3,4,5,6,7].flatMap(g=>zoneFit(src,targets,i,g)));
+   const offsets=Array.from({length:256},(_,k)=>{
+     let i=zone[k];
+     if(k<centers[i]&&i)i--;
+     const j=Math.min(centers.length-1,i+1);
+     const f=clamp((k-centers[i])/(centers[j]-centers[i]||1));
+     return Float32Array.from(knots[i],(v,c)=>v+(knots[j][c]-v)*f);
+   });
+   last={src,refs,tone,rgb,offsets,semantic:!!src.mask?.background&&targets.every(t=>t.mask?.background)};
+   return last;
+ }
+ function current(){
+   return fit(profile(photo.image,box),refs.map(r=>profile(referenceView(r).img)));
+ }
+ function field(p,model){
+   const hit=fields.get(p);
+   if(hit?.model===model)return hit.delta;
+   const {d,w,k}=p,{src,rgb:[red,green,blue],offsets}=model;
+   const delta=new Float32Array(3*k.length);
+   for(let i=0,j=0;i<k.length;i++,j+=4){
+     const r=d[j],g=d[j+1],b=d[j+2],v=k[i];
+     const skin=skinAt(src.mask,i%w,Math.floor(i/w),r,g,b);
+     const color=clamp((Math.max(r,g,b)-Math.min(r,g,b)-4)/26);
+     const heat=src.warm[96+temperature(r,g,b)];
+     const neutral=(1-skin)*(1-color),cool=(1-skin)*color*(1-heat),warm=(1-skin)*color*heat;
+     const shift=offsets[v];
+     // RGB quantile residuals are unreliable on white and skin. Keep the local
+     // measured casts dominant there, including differences of only a few codes.
+     const x=i%w,y=Math.floor(i/w);
+     const bg=model.semantic?probability(src.mask,src.mask.background,x,y):0;
+     const hair=model.semantic?probability(src.mask,src.mask.hair,x,y):0;
+     const cloth=model.semantic?probability(src.mask,src.mask.cloth,x,y):0;
+     const labeled=clamp(bg+hair+cloth);
+     const mix=.21*(1-skin)*clamp((248-v)/44)*(1-.9*labeled);
+     const mean=.2126*red[r]+.7152*green[g]+.0722*blue[b];
+     const fade=clamp(v/6)*clamp((255-v)/4);
+     for(let c=0;c<3;c++){
+       const fallback=neutral*shift[c]+cool*shift[c+3]+warm*shift[c+6];
+       const local=bg*shift[c+12]+hair*shift[c+15]+cloth*shift[c+18];
+       const zoneDelta=fallback*(1-.88*labeled)+.88*local+skin*shift[c+9];
+       const channel=(c===0?red[r]:c===1?green[g]:blue[b])-mean;
+       delta[i*3+c]=fade*(zoneDelta+(channel-zoneDelta)*mix);
+     }
+   }
+   fields.set(p,{model,delta});return delta;
+ }
+ function render(p,model,strength,toneAmount){
+   const {d,w,h,k}=p,out=new ImageData(w,h),data=out.data;
+   if(!strength&&!toneAmount){data.set(d);return out}
+   const colorScale=strength/100,yScale=toneAmount/100;
+   const delta=field(p,model),tone=model.tone;
+   for(let i=0,j=0,u=0;i<k.length;i++,j+=4,u+=3){
+     const y=yScale*tone[k[i]];
+     data[j]=d[j]+y+colorScale*delta[u];
+     data[j+1]=d[j+1]+y+colorScale*delta[u+1];
+     data[j+2]=d[j+2]+y+colorScale*delta[u+2];
+     data[j+3]=d[j+3];
+   }
+   return out;
+ }
+ function evidence(){
+   const {src}=current(),target=profile(currentRef().img);
+   const label=p=>p.mask?'人像分割＋范围外估计':'按颜色估计';
+   const value=(row,i)=>{
+     const bin=row[i];
+     if(!bin.rgb)return '—';
+     const rgb=bin.rgb.map(round),diff=bin.rgb[2]-bin.rgb[1];
+     return '<i class="chip" title="RGB '+rgb.join(' / ')+'" style="background:'+hex(rgb)+'"></i> '+(diff>0?'+':'')+diff.toFixed(1);
+   };
+   const grid=centers.map((_,i)=>i<11?'':'<tr><td>'+edges[i]+'–'+(edges[i+1]-1)+'</td><td>'+
+     value(src.groups[i],0)+'</td><td>'+value(target.groups[i],0)+'</td></tr>').join('');
+   const fraction=p=>pct(p.groups.reduce((v,row)=>v+row[4].n,0)/p.count);
+   return '<p>蓝减绿 · A 与当前 B 的原图采样。正值表示蓝高于绿，仍需看红通道。</p>'+
+     '<table style="width:100%;font-variant-numeric:tabular-nums"><tbody><tr><td>亮度</td><td>A 原片</td><td>B 参考</td></tr>'+grid+'</tbody></table>'+
+     '<p>肤色权重　A '+fraction(src)+'（'+label(src)+'） · B '+fraction(target)+'（'+label(target)+'）。颜色估计可能包含相近的物体。</p>';
+ }
+ return {rememberSkin,profile,fit,current,render,evidence};
+})();

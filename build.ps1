@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 [CmdletBinding()]
-param([switch]$Legacy, [switch]$Test)
+param([switch]$AI, [switch]$Legacy, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath $PSScriptRoot
 try {
     node shared/build.cjs
     if ($LASTEXITCODE) { throw 'Web build failed' }
+    if ($AI) {
+        node shared/build.cjs --ai
+        if ($LASTEXITCODE) { throw 'AI build failed. Run ./fetch-ai.ps1 first.' }
+    }
     $projects = @{desktop = 'desktop'}
     if ($Legacy) { $projects.legacy = 'src' }
     foreach ($name in $projects.Keys) {
@@ -17,7 +21,15 @@ try {
         if ($LASTEXITCODE) { throw "Publish failed for $name" }
         Copy-Item -LiteralPath LICENSE, README.md, shared/Lucide-LICENSE.txt -Destination $out -Force
     }
+    Copy-Item -LiteralPath 一键检查并下载离线大模型.bat,fetch-vlm-7b.ps1 -Destination artifacts/desktop -Force
+    if ($AI) {
+        node shared/build.cjs --ai-dir
+        if ($LASTEXITCODE) { throw 'AI dir build failed. Run ./fetch-ai.ps1 first.' }
+    } else {
+        Copy-Item -LiteralPath 'LightScope-Web.html' -Destination artifacts/desktop/LightScope-Web.html -Force
+    }
     Copy-Item -LiteralPath artifacts/desktop/LightScope.exe -Destination artifacts/desktop/手机连接.exe -Force
+    Copy-Item -LiteralPath artifacts/desktop/LightScope.exe -Destination artifacts/desktop/启动网页版.exe -Force
     if (!$Test) { return }
     $run = "artifacts/test-" + [guid]::NewGuid().ToString('N')
     New-Item -ItemType Directory -Path $run | Out-Null
@@ -27,9 +39,12 @@ try {
         if ($process.ExitCode -ne 0) { throw "$name self-test failed. Check $run" }
         Write-Output "PASS $name"
     }
+    node shared/transfer-check.cjs
+    if ($LASTEXITCODE) { throw 'Color transfer verification failed' }
     node shared/desktop-check.cjs "$run/window"
     if ($LASTEXITCODE) { throw 'Desktop window check failed' }
-    node shared/verify.cjs "$run/web"
+    $page = if ($AI) { "LightScope-AI.html" } else { "LightScope-Web.html" }
+    node shared/verify.cjs "$run/web" $page
     if ($LASTEXITCODE) { throw 'Web verification failed' }
     Write-Output "PASS $run"
 } finally {

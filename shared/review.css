@@ -1,0 +1,31 @@
+#deepReview{margin:10px 0 12px;padding:12px;border-radius:12px;border:1px solid #365571;background:linear-gradient(120deg,#162b42,#111d32 85%);font-size:13px}
+#deepReview button{width:100%;min-height:34px;border-radius:8px;border:1px solid #405878;color:#c7dbef;background:#14243d;font:inherit;font-weight:600}
+#deepReview button[aria-pressed=true]{color:#87f8ff;border-color:#4babbf;background:#164357}
+#deepReview button:disabled{cursor:default;opacity:.7}
+#deepReview .reviewTabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:6px}
+.reviewTop{display:flex;justify-content:space-between;align-items:center;gap:5px;margin:10px 0 4px}
+.reviewTop span,#deepReview .reviewProgress{color:#76e8fb;font-size:12px}
+#deepReview p,#deepReview .reviewProgress{line-height:1.6;margin:6px 0;font-size:12px;overflow-wrap:anywhere}
+#deepReview .reviewMeter{margin:10px 0 13px}
+#deepReview .reviewMeter .reviewProgress{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 0 7px}
+#deepReview .reviewElapsed{font-variant-numeric:tabular-nums;color:#a5c5db;flex:none}
+#deepReview .reviewTrack{display:flex;gap:3px;height:6px}
+#deepReview .reviewTrack i{position:relative;flex:1;border-radius:5px;background:#314761;overflow:hidden}
+#deepReview .reviewTrack .done{background:linear-gradient(100deg,#50dddf,#79deff)}
+#deepReview .reviewTrack .active{background:#225773;box-shadow:0 0 9px #57dff333}
+#deepReview .reviewTrack .active::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,#8ff7ff,transparent);animation:reviewFlow 1.25s linear infinite}
+@keyframes reviewFlow{from{transform:translateX(-95%)}to{transform:translateX(95%)}}
+@media(prefers-reduced-motion:reduce){#deepReview .reviewTrack .active::after{animation:none}}
+#deepReview .reviewImages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}
+#deepReview figure{margin:0;text-align:center;color:#bdd7ea;font-size:11px}
+#deepReview canvas{display:block;width:100%;height:94px;object-fit:contain;border-radius:5px;margin-bottom:4px;background:#080f19}
+#deepReview .reviewDiff{font-size:12px;line-height:1.85;padding:6px 9px;border-radius:6px;background:#0a1626;color:#d6e8ff}
+#deepReview .reviewChip{display:inline-block;width:12px;height:12px;border:1px solid #fff6;border-radius:50%;vertical-align:-2px;margin:0 4px}
+#deepReview .reviewLocal{display:grid;grid-template-columns:auto 1fr 1fr;gap:3px 6px;align-items:center;font-variant-numeric:tabular-nums}
+#deepReview .reviewLocal span{white-space:nowrap}
+#deepReview .reviewAreas{margin:8px 0;padding:9px;background:#0d1a2c;border-radius:8px}
+#deepReview .reviewAreas canvas{height:124px}
+#deepReview .reviewLocal .better{color:#75e3cb}
+#deepReview .reviewLocal .worse{color:#ffc898}
+#deepReview .reviewLocal small{grid-column:1/-1;color:#99cadd}
+#deepReview summary{cursor:pointer;color:#8eeaff;font-size:12px}

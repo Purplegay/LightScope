@@ -15,26 +15,75 @@ namespace LightScope;
 
 static class Program {
     static readonly string FilePath=Path.Combine(AppContext.BaseDirectory,"LightScope-Web.html");
-    static ProcessStartInfo Desktop(){
+    static readonly string BasicPath=Path.Combine(AppContext.BaseDirectory,"LightScope-Basic.html");
+    static readonly string AiDir=Path.Combine(AppContext.BaseDirectory,"ai");
+    static ProcessStartInfo Desktop(string? url=null){
+        string target=url??new Uri(FilePath).AbsoluteUri;
         foreach(var app in new[]{@"Google\Chrome\Application\chrome.exe",@"Microsoft\Edge\Application\msedge.exe"})
             foreach(var root in new[]{Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86,Environment.SpecialFolder.LocalApplicationData}){
                 string exe=Path.Combine(Environment.GetFolderPath(root),app);
-                if(File.Exists(exe)) return new(exe){UseShellExecute=false,ArgumentList={"--app="+new Uri(FilePath).AbsoluteUri}};
+                if(File.Exists(exe)){
+                    var psi=new ProcessStartInfo(exe){UseShellExecute=false};
+                    if(url!=null){
+                        string prof=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LightScope","AppProfile");
+                        Directory.CreateDirectory(prof);
+                        psi.ArgumentList.Add("--user-data-dir="+prof);
+                        psi.ArgumentList.Add("--enable-unsafe-webgpu");
+                    }
+                    psi.ArgumentList.Add("--app="+target);
+                    return psi;
+                }
             }
-        return new(FilePath){UseShellExecute=true};
+        return new(target){UseShellExecute=true};
     }
     [STAThread]
     public static int Main(string[] args){
+        bool cli=args.Contains("--serve-stdio")||args.Contains("--test")||args.Contains("--download-models")||args.Contains("--import-models");
         try{
             if(!File.Exists(FilePath))throw new FileNotFoundException("请解压完整目录，保留 LightScope-Web.html。");
-            if(args.Contains("--test"))return SelfCheck().GetAwaiter().GetResult();
-            if(args.Contains("--phone")||Path.GetFileNameWithoutExtension(Environment.ProcessPath)=="手机连接"){
+            var models=File.Exists(BasicPath)?new ModelStore(AppContext.BaseDirectory):null;
+            if(args.Contains("--download-models")||args.Contains("--import-models")){
+                if(models==null)return 11;
+                int i=Array.IndexOf(args,"--import-models");
+                if(i>=0&&i+1>=args.Length)return 12;
+                models.FillAsync(i<0?null:args[i+1],null,CancellationToken.None).GetAwaiter().GetResult();
+            }
+            if(args.Contains("--test")){
+                if(args.Contains("--expect-basic")&&(models==null||models.Missing.Length==0))return 13;
+                if(args.Contains("--expect-full")&&(models==null||models.Missing.Length!=0))return 14;
+                return SelfCheck(models).GetAwaiter().GetResult();
+            }
+            if(args.Contains("--serve-stdio")){
+                if(!Console.IsInputRedirected||!Console.IsOutputRedirected)return 16;
+                using var local=LocalWeb.Start(AppContext.BaseDirectory,models);
+                Console.WriteLine(local.Url);
+                Console.Out.Flush();
+                Console.ReadLine();
+                return 0;
+            }
+            if(cli)return 0;
+            var launcher=Path.GetFileNameWithoutExtension(Environment.ProcessPath);
+            if(launcher!="手机连接"&&(models!=null||args.Contains("--web")||launcher=="启动网页版")){
+                var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+                if(models!=null&&models.Missing.Length>0&&new ModelSetup(models).ShowDialog()!=true)return 0;
+                using var service=LocalWeb.Start(AppContext.BaseDirectory,models);
+                app.ShutdownMode=ShutdownMode.OnLastWindowClose;
+                return app.Run(new LocalWeb(service,models?.Missing.Length>0));
+            }
+            if(args.Contains("--phone")||launcher=="手机连接"){
                 var app=new Application();
-                return app.Run(new Phone(File.ReadAllBytes(FilePath)));
+                return app.Run(new Phone(File.ReadAllBytes(FilePath),Directory.Exists(AiDir)?AiDir:null));
+            }
+            if(Directory.Exists(AiDir)){
+                using var local=new Share(IPAddress.Loopback,File.ReadAllBytes(FilePath),Directory.Exists(AiDir)?AiDir:null);
+                using var proc=Process.Start(Desktop(local.Url));
+                proc?.WaitForExit();
+                return 0;
             }
             Process.Start(Desktop());return 0;
         }catch(Exception e){
-            if(!args.Contains("--test")) MessageBox.Show(e.Message,"LightScope");
+            if(!cli) MessageBox.Show(e.Message,"光谱暗房");
+            else Console.Error.WriteLine(e.Message);
             return 1;
         }
     }
@@ -66,71 +115,157 @@ static class Program {
         }
         return true;
     }
-    static async Task<int> SelfCheck(){
-        byte[] page=File.ReadAllBytes(FilePath);
-        using var server=new Share(IPAddress.Loopback,page);
+    static async Task<int> SelfCheck(ModelStore? models){
+        bool basic=models?.Missing.Length>0;
+        byte[] page=File.ReadAllBytes(basic?BasicPath:FilePath);
+        using var server=LocalWeb.Start(AppContext.BaseDirectory,models);
         using var client=new HttpClient(new HttpClientHandler{UseProxy=false});
         if(!(await client.GetByteArrayAsync(server.Url)).SequenceEqual(page))return 2;
         if((await client.GetAsync(server.Url+"/other")).StatusCode!=HttpStatusCode.NotFound)return 3;
         if((await client.PostAsync(server.Url,null)).StatusCode!=HttpStatusCode.NotFound)return 4;
         if(!Desktop().ArgumentList.Contains("--app="+new Uri(FilePath).AbsoluteUri)&&Desktop().FileName!=FilePath)return 5;
+        if(new Uri(server.Url).Host!="127.0.0.1")return 7;
+        if((await client.GetAsync(server.Url+"/api/vlm-status")).StatusCode!=HttpStatusCode.NotFound)return 8;
+        if((await client.PostAsync(server.Url+"/api/vlm-rig",null)).StatusCode!=HttpStatusCode.NotFound)return 9;
+        foreach(var asset in ModelStore.Models.Select(m=>m.File)){
+            if(basic){
+                if((await client.GetAsync(server.Url+"/ai/"+asset)).StatusCode!=HttpStatusCode.NotFound)return 15;
+                continue;
+            }
+            string file=models?.Paths[asset]??Path.Combine(AiDir,asset);
+            if(File.Exists(file)&&!(await client.GetByteArrayAsync(server.Url+"/ai/"+asset)).SequenceEqual(File.ReadAllBytes(file)))return 10;
+        }
         if(!CheckQr(server.Url)||!CheckQr("http://192.168.255.255:65535/01234567890123456789"))return 6;
         return 0;
     }
 }
 
-// 只对选定网卡返回常驻内存的 HTML。忽略其他路径，不接收照片、参数或文件名。
+// Serve the page and its local static analysis assets only.
 sealed class Share:IDisposable {
     readonly TcpListener socket;
     readonly CancellationTokenSource stop=new();
     readonly string path="/"+Convert.ToHexString(RandomNumberGenerator.GetBytes(10));
     readonly byte[] html;
+    readonly string? aiDir;
+    readonly RigLlmHost? rigLlm;
     public string Url {get;}
-    public Share(IPAddress ip,byte[] content){
-        html=content;
-        socket=new(ip,0);socket.Start(12);
+    readonly IReadOnlyDictionary<string,string>? models;
+    public Share(IPAddress ip,byte[] content,string? assetsDir=null,IReadOnlyDictionary<string,string>? modelFiles=null){
+        html=content;aiDir=assetsDir;models=modelFiles;
+        if(IPAddress.IsLoopback(ip))rigLlm=new RigLlmHost();
+        socket=new(ip,0);socket.Start(16);
         Url="http://"+socket.LocalEndpoint+path;
         _=Serve(stop.Token);
+    }
+    static string MimeType(string file)=>Path.GetExtension(file).ToLowerInvariant() switch{
+        ".mjs" or ".js"=>"application/javascript; charset=utf-8",
+        ".wasm"=>"application/wasm",
+        ".json"=>"application/json; charset=utf-8",
+        _=>"application/octet-stream"
+    };
+    string? ResolveAsset(string reqPath){
+        if(aiDir==null)return null;
+        string prefix=path+"/ai/";
+        if(!reqPath.StartsWith(prefix,StringComparison.Ordinal))return null;
+        string name=reqPath[prefix.Length..];
+        if(name.Length==0||name.Contains('/')||name.Contains('\\')||name.Contains(".."))return null;
+        if(models!=null){
+            if(models.TryGetValue(name,out var model))return model;
+            if(Path.GetExtension(name).ToLowerInvariant() is not (".js" or ".mjs" or ".wasm"))return null;
+        }
+        string full=Path.Combine(aiDir,name);
+        return File.Exists(full)?full:null;
+    }
+    async Task Handle(TcpClient client,CancellationToken token){
+        using(client)
+        try{
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(5000);
+            var stream=client.GetStream();
+            byte[] header=new byte[8192];int n=0,headEnd=-1;
+            while(n<header.Length){
+                int read=await stream.ReadAsync(header.AsMemory(n),timeout.Token);
+                if(read==0)break;
+                n+=read;
+                headEnd=header.AsSpan(0,n).IndexOf("\r\n\r\n"u8);
+                if(headEnd>=0)break;
+            }
+            if(headEnd<0)return;
+            var request=Encoding.ASCII.GetString(header,0,headEnd);
+            int lineEnd=request.IndexOf("\r\n",StringComparison.Ordinal);
+            var parts=(lineEnd>0?request[..lineEnd]:request).Split(' ');
+            string method=parts.Length>0?parts[0]:"",reqPath=parts.Length>1?parts[1].Split('?')[0]:"";
+            if(method=="GET"&&reqPath==path){
+                string response="HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+html.Length+"\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                if(html.Length>4*1024*1024)timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
+                await stream.WriteAsync(html,timeout.Token);
+                return;
+            }
+            if(rigLlm!=null&&method=="GET"&&reqPath==path+"/api/rig-llm-status"){
+                byte[] body=Encoding.UTF8.GetBytes(rigLlm.StatusJson());
+                string resp="HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: "+body.Length+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(resp),timeout.Token);
+                await stream.WriteAsync(body,timeout.Token);
+                return;
+            }
+            if(rigLlm!=null&&method=="POST"&&reqPath==path+"/api/rig-llm-chat"){
+                int cl=0;
+                foreach(var line in request.Split("\r\n"))
+                    if(line.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase))
+                        int.TryParse(line["Content-Length:".Length..].Trim(),out cl);
+                if(cl<=0||cl>12*1024*1024)return;
+                timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                byte[] reqBody=new byte[cl];
+                int bodyStart=headEnd+4,have=Math.Min(cl,n-bodyStart);
+                if(have>0)Buffer.BlockCopy(header,bodyStart,reqBody,0,have);
+                while(have<cl){
+                    int r=await stream.ReadAsync(reqBody.AsMemory(have,cl-have),timeout.Token);
+                    if(r==0)break;
+                    have+=r;
+                }
+                var (st,respBody)=await rigLlm.ProxyChatAsync(reqBody,timeout.Token);
+                string resp=$"HTTP/1.1 {st} OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {respBody.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(resp),timeout.Token);
+                await stream.WriteAsync(respBody,timeout.Token);
+                return;
+            }
+            string? asset=method=="GET"?ResolveAsset(reqPath):null;
+            if(asset!=null){
+                var fi=new FileInfo(asset);
+                timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                string response="HTTP/1.1 200 OK\r\nContent-Type: "+MimeType(asset)+"\r\nContent-Length: "+fi.Length+"\r\nReferrer-Policy: no-referrer\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n";
+                await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
+                using var fs=File.OpenRead(asset);
+                await fs.CopyToAsync(stream,65536,timeout.Token);
+                return;
+            }
+            string notFound="HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(notFound),timeout.Token);
+        }catch(Exception e) when(e is IOException or SocketException or OperationCanceledException){}
     }
     async Task Serve(CancellationToken token){
         try{
             while(!token.IsCancellationRequested){
-                using var client=await socket.AcceptTcpClientAsync(token);
-                try{
-                    using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
-                    timeout.CancelAfter(3500);
-                    var stream=client.GetStream();
-                    byte[] header=new byte[8192];int n=0;
-                    while(n<header.Length){
-                        int read=await stream.ReadAsync(header.AsMemory(n),timeout.Token);
-                        if(read==0)break;
-                        n+=read;
-                        if(header.AsSpan(0,n).IndexOf("\r\n\r\n"u8)>=0)break;
-                    }
-                    var request=Encoding.ASCII.GetString(header,0,n);
-                    bool ok=request.StartsWith("GET "+path+" HTTP/1.",StringComparison.Ordinal);
-                    byte[] body=ok?html:[];
-                    string response="HTTP/1.1 "+(ok?"200 OK":"404 Not Found")+"\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+body.Length+"\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-                    await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
-                    if(ok)await stream.WriteAsync(body,timeout.Token);
-                }catch(Exception e) when(e is IOException or SocketException or OperationCanceledException){}
+                var client=await socket.AcceptTcpClientAsync(token);
+                _=Handle(client,token);
             }
         }catch(Exception) when(token.IsCancellationRequested){}
     }
-    public void Dispose(){stop.Cancel();socket.Stop();stop.Dispose();}
+    public void Dispose(){stop.Cancel();socket.Stop();rigLlm?.Dispose();stop.Dispose();}
 }
 
 sealed class Phone:Window{
     Share? service;
-    public Phone(byte[] html){
-        Title="LightScope · 手机连接";Width=456;Height=593;
+    public Phone(byte[] html,string? aiDir=null){
+        Title="光谱暗房 · 手机连接";Width=456;Height=593;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         ResizeMode=ResizeMode.NoResize;
         Background=new SolidColorBrush(Color.FromRgb(24,24,33));
         Foreground=Brushes.WhiteSmoke;FontSize=14;
         var p=new StackPanel{Margin=new Thickness(26,20,26,14)};
         Content=p;
-        p.Children.Add(new TextBlock{Text="LightScope   /   手机连接",FontSize=22,FontWeight=FontWeights.SemiBold});
+        p.Children.Add(new TextBlock{Text="光谱暗房   /   手机连接",FontSize=22,FontWeight=FontWeights.SemiBold});
         var tips=new TextBlock{Text="请连同一可信 Wi-Fi，用系统相机扫码后在浏览器打开。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,12)};
         p.Children.Add(tips);
         var list=new ComboBox{Padding=new Thickness(7)};
@@ -154,7 +289,7 @@ sealed class Phone:Window{
         list.SelectionChanged+=(_,_)=>{
             service?.Dispose();preview.Source=null;
             try{
-                service=new Share(ips[list.SelectedIndex],html);
+                service=new Share(ips[list.SelectedIndex],html,aiDir);
                 link.Text=service.Url;
                 var grid=Qr.Encode(service.Url);byte[] pixels=new byte[37*37];
                 for(int y=0;y<37;y++)for(int x=0;x<37;x++)

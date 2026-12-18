@@ -1,0 +1,80 @@
+:is(#acrDesk,#slideDesk){display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border:1px solid #34435a;border-radius:12px;background:linear-gradient(#152033,#0f1623 35%);overflow:hidden}
+:is(#acrDesk,#slideDesk) button{font-size:13px;font-weight:500;padding:6px 8px}
+.deskHead,.deskActions{display:flex;align-items:center;gap:5px;padding:0 11px}
+#deskStatus{margin-right:auto;font-size:13px;color:#bceefa;white-space:nowrap}
+#deskLive{color:#9cecff;background:#16364b;border-color:#336380}
+:is(#acrDesk,#slideDesk) [aria-pressed=true]{color:#91ebff;background:#1e3a50;border-color:#46738e}
+#deskControls{min-width:0}
+.deskSwitch,.deskWheels{display:flex;gap:3px}
+:is(#acrDesk,#slideDesk) .deskSwitch button,:is(#acrDesk,#slideDesk) .deskWheels button{display:flex;flex:1;padding:6px 0;gap:4px;color:#acbdd0;background:transparent;border:none;border-radius:5px}
+#deskControls>.deskSwitch{padding:0 7px;border-bottom:1px solid #2b394e}
+:is(#acrDesk,#slideDesk) #deskControls .deskSwitch [aria-pressed=true]{background:#263d55;color:#abedff}
+:is(#acrDesk,#slideDesk) #deskControls>.deskSwitch [aria-pressed=true]{border-radius:5px 5px 0 0;box-shadow:inset 0 -2px #6bdffc}
+.deskFields{padding:8px 14px 0;min-width:0}
+.deskFields .deskSwitch{margin-block:2px 8px}
+.deskSwitch i{width:9px;height:9px;border-radius:50%}
+.deskLine{display:grid;grid-template-columns:1fr 58px;align-items:center;font-size:13px;color:#e1e6ef;min-height:43px}
+.deskLine output,.deskCal b{font:600 13px var(--mono);text-align:right;border-radius:4px;background:#090f19;color:#c6def6;padding:3px 6px}
+.deskLine input{grid-row:2;grid-column:1/-1;height:21px}
+:is(#acrDesk,#slideDesk) input::-webkit-slider-runnable-track{height:4px;background:var(--ink)}
+:is(#acrDesk,#slideDesk) input::-webkit-slider-thumb{background:#e2eaf3;border:2px solid #202b37;box-shadow:0 0 0 1px #94b2cd77;width:13px;height:13px;margin-top:-4.5px}
+:is(#acrDesk,#slideDesk) input::-moz-range-track{background:var(--ink)}
+:is(#acrDesk,#slideDesk) input::-moz-range-progress{background:none}
+:is(#acrDesk,#slideDesk) input:focus-visible{outline:1px solid #6bdffc}
+:is(#acrDesk,#slideDesk) p{font-size:12px;color:#9dacc3;overflow-wrap:anywhere}
+:is(#acrDesk,#slideDesk) .deskNote{padding:0 12px 10px}
+:is(#acrDesk,#slideDesk) .deskActions{border-bottom:1px solid #2b394e;padding:8px;justify-content:space-between;flex-wrap:wrap}
+:is(#acrDesk,#slideDesk) .deskActions button{padding:6px;font-size:12px}
+:is(#acrDesk,#slideDesk) #deskSteps{color:#8ee7f8;border:0;background:transparent}
+:is(#deskPlot,#slidePlot){height:clamp(165px,24vh,256px);margin:auto;background:#0b111c;border-radius:8px}
+:is(#deskPlot,#slidePlot) circle{cursor:pointer}
+.deskNodes,.deskSamples{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0;max-height:115px;overflow:auto}
+:is(#acrDesk,#slideDesk) .deskNodes button{font:12px var(--mono);padding:5px 6px}
+:is(#acrDesk,#slideDesk) .deskSamples button{width:32px;height:32px;border-radius:50%;background:var(--sample)}
+:is(#acrDesk,#slideDesk) .deskSamples button[aria-pressed=true]{box-shadow:0 0 0 2px white inset}
+.deskWheels button{flex-direction:column}
+.deskWheels i{position:relative;border-radius:50%;width:88%;aspect-ratio:1;background:radial-gradient(circle,#ddd,transparent 70%),conic-gradient(from 90deg,#f44,#ff4,#4e5,#4ef,#54f,#f4f,#f44)}
+.deskWheels b{position:absolute;transform:translate(-50%,-50%);width:8px;height:8px;border:1px solid #161a21;border-radius:50%;box-shadow:0 0 0 1px white}
+:is(#acrDesk,#slideDesk) .deskWheels button[aria-pressed=true]{color:#79ebff}
+.deskCal{display:flex;justify-content:space-between;margin:9px 0;font-size:13px}
+#sheet[data-page="4"]{gap:11px}
+@media(max-height:820px),(max-width:840px){.deskLine{min-height:39px}.deskLine input{height:19px}.deskFields{padding-inline:12px}}
+@media(max-width:370px){:is(#acrDesk,#slideDesk) button{font-size:12px;padding-inline:5px}.deskSwitch{gap:1px}.deskHead{padding-inline:7px}}
+
+/* Independent effect switches. Keep tab navigation separate from bypass. */
+:is(#acrDesk,#slideDesk) .deskHead{flex-wrap:wrap;padding-inline:8px;gap:4px}
+:is(#acrDesk,#slideDesk) .deskHead button{font-size:12px;padding:5px 7px}
+#deskStatus{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.deskGroups{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:0 6px;border-bottom:1px solid #30425b}
+:is(#acrDesk,#slideDesk) .deskGroups button{display:flex;width:100%;align-items:center;justify-content:center;background:none;padding:4px 0;border:none;box-shadow:none;border-radius:5px;color:#bbcada}
+:is(#acrDesk,#slideDesk) .deskGroups button[aria-pressed=true]{color:#95f4ff;background:#1a394f}
+:is(#acrDesk,#slideDesk) .deskGroups button[role=switch]{height:29px}
+.deskGroups [role=switch] i{display:block;width:26px;height:14px;border-radius:12px;background:#49576c;padding:2px}
+.deskGroups [role=switch] i:before{content:"";display:block;width:10px;height:10px;border-radius:50%;background:#d8e3ee}
+.deskGroups [role=switch][aria-checked=true] i{background:#237b89}
+.deskGroups [role=switch][aria-checked=true] i:before{margin-left:auto;background:#8af6fc}
+:is(#acrDesk,#slideDesk) .deskGroups button:hover{background:#263b50;color:white}
+#deskExplain{margin:7px 12px 0;padding-bottom:7px;border-bottom:1px solid #29384d}
+#deskExplain .impactRow{display:flex;align-items:center;gap:10px}
+#deskMap{width:26%;height:72px;object-fit:contain;background:#080e17;border-radius:5px}
+#deskExplain p{font-size:12px;line-height:1.55;color:#c7d5e6}
+#deskExplain #deskImpact{margin-top:3px;color:#87e3ee}
+#deskExplain details{padding:0;background:none;border:0;margin-top:4px}
+#deskExplain summary{font-size:12px;color:#ffce97;margin:0}
+#deskStepsList p{padding-top:6px}
+fieldset.deskFields{border:none;margin:0;min-inline-size:0}
+fieldset.deskFields:disabled{opacity:.54}
+.pointActions{display:flex;gap:6px}
+.deskFields .pointRanges{margin:6px 0;background:none;border:none;padding:0}
+.deskFields .pointRanges summary{color:#8feafb;font-size:13px;margin:0;padding:4px 0}
+.deskFields .pointRanges p{font-size:12px;color:#a6bdce;margin:0 0 6px}
+:is(#acrDesk,#slideDesk) .pointActions button{flex:1;padding:6px 2px;font-size:12px}
+:is(#acrDesk,#slideDesk) .pointActions button[aria-pressed=true]{background:#174757;border-color:#57dbe3;color:#d7fbff}
+:is(#acrDesk,#slideDesk) .deskSamples button[aria-pressed=true]{box-shadow:inset 0 0 0 2px #112039,inset 0 0 0 4px #fff;outline:2px solid #64eef6;outline-offset:-2px}
+#pointMask{pointer-events:none}
+#pointMask[hidden],#frame.peeking #pointMask{display:none}
+#duo :is(#pairA,#pointMask){grid-area:2/1}
+#frame.takingColor:not(.hand),#pairA.takingColor{cursor:crosshair;outline:1px solid #62ecf7;outline-offset:-1px}
+fieldset.deskFields:disabled :is(button,input,circle){cursor:not-allowed}
+
+#deskExplain{display:flow-root}:is(#acrDesk,#slideDesk) #deskCompare{float:right;margin-top:4px;font-size:12px;padding:2px 7px;color:#a7edf5}#deskExplain #deskStepsList{clear:both}

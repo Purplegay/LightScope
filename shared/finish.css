@@ -1,0 +1,114 @@
+/* Local fonts keep the offline page self-contained. */
+:root{
+ --ui:"Noto Sans SC","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;
+ --title:"Noto Serif SC","Source Han Serif SC","Songti SC",serif;
+ --digits:"Bahnschrift","Aptos","Segoe UI",var(--ui);
+ --mono:"Cascadia Mono","SFMono-Regular",Consolas,var(--ui);
+ --sub:#adbed7;
+ --light:#6af4ff;
+ --edge:#9a99ff;
+}
+body{font-family:var(--ui);font-weight:420;letter-spacing:.012em}
+button,select{font-weight:510;letter-spacing:.018em}
+.brand,h2,#slideTitle{font-family:var(--title);font-weight:800;letter-spacing:.065em;line-height:1.35}
+.brand{font-size:clamp(19px,1.78vw,25px);gap:10px}
+.brand>span,.kicker{white-space:nowrap}
+.brand span span{color:#8eedfa}
+h2{font-size:clamp(23px,2vw,29px);color:#f4f8ff}
+h3,.deskHead strong{font-weight:650;letter-spacing:.035em}
+.kicker{font:600 11px/1.45 var(--digits);letter-spacing:.19em;color:var(--light);margin-bottom:6px}
+.kicker .bars{height:10px;width:21px;mask:repeating-linear-gradient(90deg,#000 0 3px,transparent 3px 6px)}
+#sheet .stat strong,#reading .stat strong,.deskLine output,.deskCal b,#levels b,#dims,.area,#hint,.meta button{
+ font-family:var(--digits);font-variant-numeric:tabular-nums;letter-spacing:.025em
+}
+.deskLine output,.deskCal b{font-size:14px;line-height:1.05;padding:4px 7px;color:#daedff;font-weight:550}
+#acrDesk p,#deskExplain p{font-size:13px;line-height:1.65}
+#deskExplain #deskTip{color:#d7e2f3}
+#deskExplain #deskImpact{font-weight:500;color:#8ee9f5}
+#sheet .area{font-size:12px;color:#cad9f1;background:#131e34}
+#acrDesk .deskLine{font-weight:470;letter-spacing:.024em}
+#acrDesk button[data-group],#sheet .subtabs button,nav button{font-weight:580}
+#acrDesk .deskFields .deskLine span{color:#cbd8ed}
+@media(min-width:1140px){
+ #acrDesk .deskLine,#acrDesk button[data-group],.meta #hint{font-size:14px}
+ .meta #dims,.meta button,#levels span,.file,#sheet p:not(#acrDesk p){font-size:13px}
+ #sheet .deskHead #deskStatus{font-size:14px}
+ nav button span{letter-spacing:.06em}
+ #sheet .subtabs button{letter-spacing:.035em}
+}
+@media(max-width:840px){
+ .brand{gap:5px;letter-spacing:.035em}
+ h2{font-size:22px}
+ #acrDesk p,#deskExplain p{font-size:12px}
+}
+@media(max-width:440px){
+ header .brand{font-size:17px}
+ header button{letter-spacing:0}
+ .kicker{font-size:10px;margin-bottom:3px}
+}
+
+/* Reflected light stays in the controls, outside the image. */
+header{background:linear-gradient(110deg,#102137,#0c1528 30%,#131a35 64%,#10182d)}
+header:after{background:linear-gradient(90deg,transparent,#57e6ff7a,transparent 34%,#9983ffab,transparent 93%);background-size:160% 100%;animation:drift 6s ease-in-out infinite alternate}
+#beam:after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 26% 54% at center,#8bfbff32,transparent);animation:beamLight 8s ease-in-out infinite alternate}
+@keyframes beamLight{from{transform:translateX(-35%)}to{transform:translateX(35%)}}
+#beam .spark{stroke-width:3;stroke-linecap:round;stroke-dasharray:.7 790;animation:run 6.8s linear infinite;stroke:#d5ffff}
+#beam .spark:last-child{animation-delay:-4.3s;animation-duration:8s;stroke:#d9c9ff}
+.status em{position:relative}
+.status em:before{content:"";position:absolute;inset:-1px;border:1px solid #74ffe5;border-radius:50%;animation:signal 3.4s ease-out infinite}
+@keyframes signal{0%{opacity:0;transform:scale(.9)}8%{opacity:.9}60%,100%{opacity:0;transform:scale(2.5)}}
+
+#slider{background:linear-gradient(140deg,#174a60b0,#1d2851 75%,#302e55);box-shadow:inset 0 1px 0 #9cfbff20,0 6px 22px #0003}
+nav button i{transition:transform .32s var(--ease)}
+nav button.active i{animation:focusIn .48s var(--ease)}
+@keyframes focusIn{0%{transform:scale(.78) rotate(-12deg)}65%{transform:scale(1.13)}100%{transform:none}}
+#sheet .subtabs,.deskGroups{background:#0c1525}
+#sheet .subtabs{box-shadow:inset 0 0 0 1px #2e415e;border-radius:12px}
+#sheet .subtabs .sel,#acrDesk .deskGroups [data-group][aria-pressed=true]{
+ position:relative;background:linear-gradient(115deg,#194457,#213753);color:#bcfaff;box-shadow:inset 0 0 0 1px #3c748a
+}
+#sheet .subtabs .sel:after,#acrDesk .deskGroups [data-group][aria-pressed=true]:after{
+ content:"";position:absolute;inset:auto 19% 0;height:2px;border-radius:3px;background:var(--flow);box-shadow:0 0 8px #53eaf898;animation:openTab .32s var(--ease)
+}
+@keyframes openTab{from{opacity:.3;transform:scaleX(.12)}}
+#sheet .slideLaunch{background:linear-gradient(110deg,#153f51,#192c49 48%,#292954);color:#cefaff;border-color:#3a6486;letter-spacing:.05em}
+#sheet .slideLaunch:hover{border-color:#77e4f7;color:white}
+
+#acrDesk{background:linear-gradient(145deg,#18283e,#101a2e 45%,#101727);border-color:#344862;box-shadow:0 10px 28px #0307162b,inset 0 1px 0 #d7ffff0d}
+#acrDesk .deskGroups{border:1px solid #2b3e59;border-radius:10px;margin-inline:8px;padding:3px 2px 0}
+#acrDesk .deskGroups [role=switch] i{width:27px;height:15px;box-shadow:inset 0 1px 2px #0004}
+#acrDesk .deskGroups [role=switch] i:before{width:11px;height:11px}
+#acrDesk .deskGroups [role=switch][aria-checked=true] i{background:linear-gradient(110deg,#18778c,#295b85);box-shadow:inset 0 0 0 1px #56eff754}
+#acrDesk .deskGroups [role=switch][aria-checked=true] i:before{background:#a2ffff;box-shadow:0 0 6px #62e4ffc4}
+#acrDesk .deskSamples button{position:relative;transition:transform .22s var(--ease)}
+#acrDesk .deskSamples{padding:4px;gap:8px}
+#acrDesk .deskSamples [aria-pressed=true]:after{
+ content:"";position:absolute;inset:-4px;pointer-events:none;border-radius:50%;border:1px solid var(--light);box-shadow:0 0 7px #61eeff52;animation:samplePulse .44s var(--ease)
+}
+@keyframes samplePulse{from{opacity:.25;transform:scale(.7)}55%{transform:scale(1.08)}}
+#acrDesk .deskLine{border-radius:6px;transition:background-color .18s}
+#acrDesk .deskLine output{border:1px solid transparent;transition:background-color .18s,color .18s,border-color .18s}
+#acrDesk .deskLine:focus-within{background-color:#5edfff09}
+#acrDesk .deskLine:focus-within output,#acrDesk .deskLine:hover output{background:#10384a;color:#a4faff;border-color:#3f879e}
+#acrDesk .deskLine:focus-within span{color:#adf5ff}
+#acrDesk input::-webkit-slider-thumb{transition:box-shadow .2s,transform .2s}
+#acrDesk input:is(:active,:focus-visible)::-webkit-slider-thumb{background:#affaff;box-shadow:0 0 0 4px #72eaff35,0 0 13px #54dcea99;transform:scale(1.14)}
+@media(hover:hover){
+ nav button:hover i{transform:translateY(-2px) scale(1.07)}
+ #acrDesk .deskSamples button:hover{transform:scale(1.07)}
+ #sheet button:is(.slideLaunch,.sel),#acrDesk .deskActions button,header button#save,#compare{
+   position:relative;isolation:isolate
+ }
+ .litControl:before{
+   content:"";position:absolute;pointer-events:none;inset:0;border-radius:inherit;
+   background:radial-gradient(85px circle at var(--pointer-x) var(--pointer-y),#9cfcff38,transparent);
+ }
+}
+#sheet .deskFields.reveal{animation:controlsIn .24s var(--ease)}
+@keyframes controlsIn{from{opacity:.55;transform:translateY(4px)}}
+#acrDesk [role=switch].flipped i:before{animation:toggleOn .22s var(--ease)}
+#acrDesk [role=switch].flipped[aria-checked=false] i:before{animation-name:toggleOff}
+@keyframes toggleOn{from{transform:translateX(-12px)}}
+@keyframes toggleOff{from{transform:translateX(12px)}}
+.still .litControl:before,.focus .litControl:before{display:none}
+.still #acrDesk input::-webkit-slider-thumb{transition:none}
