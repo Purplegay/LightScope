@@ -1,0 +1,85 @@
+<Window x:Class="LightScope.RigWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LightScope  ·  灯阵图"
+ Width="1420" Height="900" MinWidth="920" MinHeight="620" WindowStartupLocation="CenterOwner"
+ Background="#131417" Foreground="#EAEBEC" FontFamily="Microsoft YaHei UI" FontSize="13"
+ UseLayoutRounding="True" AllowDrop="True">
+ <Window.Resources><ResourceDictionary Source="StudioTheme.xaml"/></Window.Resources>
+ <Grid Name="Board" Background="#131417">
+  <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition/><RowDefinition Height="34"/></Grid.RowDefinitions>
+  <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Hair}" BorderThickness="0,0,0,1">
+   <DockPanel Margin="18,0" VerticalAlignment="Center">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Name="LoadRig" Content="读取灯位" ToolTip="从导出包中选择 LightScope.json"/>
+     <Button Name="Send" Content="发送到 Blender" ToolTip="选择本机已安装的 blender.exe，在新进程里建立 Cycles 场景" Margin="8,0"/>
+     <Button Name="Save" Content="导出灯阵包" Tag="M4,14 V20 H20 V14 M12,3 V15 M7,8 L12,3 17,8" Style="{StaticResource Primary}"/>
+    </StackPanel>
+    <Path Data="M4,4 H15 L21,10 H10 Z M12,10 V21 M8,21 H16 M5,14 L8,16 M18,16 L21,14" StrokeThickness="2" Stroke="{StaticResource Accent}" Width="24" Height="24" VerticalAlignment="Center"/>
+    <TextBlock Text="灯阵图" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="11,0,24,0"/>
+    <Button Name="Estimate" Content="按照片推测" Foreground="{StaticResource Ice}" Background="#253D38"/>
+    <Button Name="Flip" Content="左右镜像" Margin="8,0,0,0"/>
+    <TextBlock Name="SourceName" TextTrimming="CharacterEllipsis" Margin="16,0" Style="{StaticResource Label}"/>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="0.44*" MaxWidth="320" MinWidth="176"/><ColumnDefinition/><ColumnDefinition Width="316"/></Grid.ColumnDefinitions>
+   <Grid Margin="16,0,0,8">
+    <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition/><RowDefinition Height="44"/><RowDefinition/></Grid.RowDefinitions>
+    <DockPanel VerticalAlignment="Center">
+     <Button Name="FaceMeter" Content="面部测光" DockPanel.Dock="Right" Background="#29433E" Foreground="{StaticResource Ice}" Padding="8,6"/>
+     <TextBlock Text="参考区域" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold"/>
+    </DockPanel>
+    <Border Grid.Row="1" Background="{StaticResource StageTone}" CornerRadius="7"><Image Name="Reference" RenderOptions.BitmapScalingMode="HighQuality"/></Border>
+    <DockPanel Grid.Row="2">
+     <TextBlock DockPanel.Dock="Right" Text="近似预览" Style="{StaticResource Label}"/>
+     <TextBlock Text="中性模型试光" FontSize="15" VerticalAlignment="Center" FontWeight="SemiBold"/>
+    </DockPanel>
+    <Border Grid.Row="3" Background="{StaticResource StageTone}" CornerRadius="7"><Image Name="Preview" RenderOptions.BitmapScalingMode="HighQuality"/></Border>
+   </Grid>
+   <Grid Grid.Column="1" Margin="16,0,16,8">
+    <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <DockPanel VerticalAlignment="Center">
+     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+      <Button Name="TopView" Content="俯视" Padding="12,5"/>
+      <Button Name="SideView" Content="侧视" Padding="12,5" Margin="5,0,0,0"/>
+     </StackPanel>
+     <TextBlock Name="Mode" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+    </DockPanel>
+    <Border Grid.Row="1" Style="{StaticResource Frame}" Background="#121519">
+     <Viewbox Stretch="Uniform" Margin="2">
+      <Image Width="640" Height="640" Name="Plan" Cursor="Hand" ToolTip="拖动发光板，俯视调方位和距离，侧视调高度"/>
+     </Viewbox>
+    </Border>
+    <Border Grid.Row="2" Style="{StaticResource Frame}" Margin="0,10,0,0" Padding="14,10">
+     <StackPanel>
+      <CheckBox Name="UseLine" Content="参考主界面 A → B 采样线" Foreground="#98DFCA" ToolTip="在同材质的亮面至暗面划线。切换将重算灯位。"/>
+      <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="108" Margin="0,6,0,0">
+       <TextBlock Name="Evidence" Style="{StaticResource Note}"/>
+      </ScrollViewer>
+     </StackPanel>
+    </Border>
+   </Grid>
+   <Border Grid.Column="2" Background="{StaticResource Surface}" BorderThickness="1,0,0,0" BorderBrush="{StaticResource Hair}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <StackPanel Margin="16,15">
+      <DockPanel>
+       <TextBlock Text="LIGHTS" DockPanel.Dock="Right" FontFamily="{StaticResource Digits}" Style="{StaticResource Label}"/>
+       <TextBlock Text="灯具与参数" FontSize="17" FontWeight="SemiBold"/>
+      </DockPanel>
+      <UniformGrid Columns="4" Name="Bulbs" Margin="0,14,0,12"/>
+      <DockPanel>
+       <CheckBox Name="Power" Foreground="#D5D9E0" VerticalAlignment="Center" Content="开灯"/>
+       <TextBlock Name="Tilt" HorizontalAlignment="Right" Style="{StaticResource Label}"/>
+      </DockPanel>
+      <StackPanel Name="Knobs" Margin="0,12,0,0"/>
+      <Border Background="{StaticResource Hair}" Height="1" Margin="0,4,0,12"/>
+      <TextBlock Text="常用布光" FontWeight="SemiBold" FontSize="15"/>
+      <UniformGrid Name="Presets" Rows="2" Columns="2" Margin="0,8,0,6"/>
+      <TextBlock Style="{StaticResource Note}" Text="灯具瞄准眼高 1.55 m。EV 表示同一基准下的相对输出。0° 在相机一侧，负角在画面左侧。"/>
+      <TextBlock Style="{StaticResource Note}" Text="灯数、位置、色温和功率均为试拍建议。调色、背景和反光材质会影响判断。" Margin="0,8,0,0"/>
+     </StackPanel>
+    </ScrollViewer>
+   </Border>
+  </Grid>
+  <TextBlock Grid.Row="2" Name="Status" Margin="16,0" Style="{StaticResource Label}" TextTrimming="CharacterEllipsis"/>
+ </Grid>
+</Window>

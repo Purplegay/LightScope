@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <OutputType>WinExe</OutputType>
+    <Version>1.9.0</Version>
+    <DebugType>none</DebugType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="../LightScope-Web.html" Link="LightScope-Web.html" CopyToOutputDirectory="PreserveNewest"/>
+    <Content Include="../shared/Lucide-LICENSE.txt" Link="Lucide-LICENSE.txt" CopyToOutputDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <Version>1.7.0</Version>
+    <NuGetAudit>false</NuGetAudit>
+    <DebugType>none</DebugType>
+    <RestoreSources>$(MSBuildProjectDirectory)</RestoreSources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System" />
+    <Using Include="System.Linq" />
+    <Using Include="System.IO" />
+    <Using Include="System.Windows" />
+    <Using Include="System.Windows.Controls" />
+    <Using Include="System.Windows.Media" />
+    <Using Include="System.Windows.Media.Imaging" />
+    <Using Include="System.Windows.Input" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.Threading.Tasks" />
+  </ItemGroup>
+  <PropertyGroup>
+    <SkiaPath>$(ProgramW6432)\Git\mingw64\libexec\git-core\SkiaSharp.dll</SkiaPath>
+    <DefineConstants Condition="Exists('$(SkiaPath)')">$(DefineConstants);LOCAL_SKIA</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="Exists('$(SkiaPath)')">
+    <Reference Include="SkiaSharp" HintPath="$(SkiaPath)" Private="false" />
+  </ItemGroup>
+</Project>
