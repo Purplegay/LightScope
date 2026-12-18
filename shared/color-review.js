@@ -72,7 +72,52 @@ const colorReview=(()=>{
    }
    return {out,missing};
  }
- function create(target,input,single){
+ // In a toned monochrome print, source and target hue names do not
+ // identify corresponding objects. Compare casts at like luminance instead.
+ function paletteReview(target){
+   const bands=[0,64,128,188,212,236,256],names=['暗部','暗中调','中间调','亮中调','高光','最亮部'];
+   function sample(img){
+     const a=names.map(()=>[0,0,0,0]),{data:d}=img;
+     for(let i=0;i<d.length;i+=4){
+       const y=enc(.2126*lin[d[i]]+.7152*lin[d[i+1]]+.0722*lin[d[i+2]]);
+       let b=0;while(y>=bands[b+1])b++;
+       const p=a[b];p[0]+=d[i];p[1]+=d[i+1];p[2]+=d[i+2];p[3]++;
+     }
+     return a.map(p=>p[3]<Math.max(4,d.length*.001)?null:p.slice(0,3).map(x=>round(x/p[3])));
+   }
+   const goals=sample(target);
+   function assess(plan,result,image){
+     const render=sample(image);
+     result.palette=true;
+     result.local=goals.flatMap((goal,i)=>{
+       if(!goal)return [];
+       const rgb=render[i],delta=rgb&&goal.map((n,j)=>n-rgb[j]);
+       const error=delta?Math.abs(delta[0]-delta[1])+Math.abs(delta[2]-delta[1]):48;
+       result.error+=error*.12;
+       return [{name:names[i],goal,rgb,error,guard:true,retained:error<=12}];
+     });
+     result.hint+='，按同亮度段匹配参考图主色。原片杂色已在通道曲线前压低。';
+   }
+   function tune(best,step,evaluate,accept){
+     // Adjust the middle of the tone curve without clipping the endpoints
+     // or reversing the gradient. The user can edit every knot in the desk.
+     const pts=best.plan.curves.RGB;
+     for(const center of [144,80,200]){
+       const base=best.plan;
+       for(const sign of [-1,1]){
+         const curve=base.curves.RGB.map(([x,y],i)=>[x,!i||i===pts.length-1?y:
+           round(y+sign*step*14*Math.max(0,1-Math.abs(y-center)/75))]);
+         if(curve.some(([x,y],i)=>i&&(y-curve[i-1][1]<Math.min(.32*(x-curve[i-1][0]),base.curves.RGB[i][1]-base.curves.RGB[i-1][1])||y-curve[i-1][1]>4.6*(x-curve[i-1][0]))))continue;
+         const trial=evaluate({...base,curves:{...base.curves,RGB:curve}});
+         if(trial.error<best.error-.001&&accept(trial,best))best=trial;
+       }
+     }
+     return best;
+   }
+   return {assess,tune,missing:[]};
+ }
+ function create(target,input,single,palette=false){
+   if(palette)return paletteReview(target);
    const {out,missing}=anchors(target,input,single);
    if(!out.length&&!missing.length)return null;
    const atlas=new ImageData(Math.max(1,out.reduce((n,q)=>n+q.pixels.length,0)),1);
@@ -155,6 +200,7 @@ const colorReview=(()=>{
    return {assess,tune,missing};
  }
  function preserves(next,base){
+   if(base.palette&&(next.globalError>base.globalError+.001||next.midGap>base.midGap))return false;
    return !base.local||base.local.every((q,i)=>{
      if(!q.guard)return true;
      const v=next.local[i];

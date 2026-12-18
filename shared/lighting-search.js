@@ -251,5 +251,52 @@ const lightingSearch=(()=>{
    }
    return {winner,note,trials,rejected,count:seen.size-1,rawBest:Number.isFinite(rawBest)?rawBest:null};
  }
- return {families,fit,probe,prompt,propose};
+ // Move the stand and head together. Compensate the distance change
+ // before metering exposure so the illuminated area can move independently.
+ async function balance(base,evaluate,preserves,pause,floor){
+   let best=base,probes=0;
+   const axes=floor?[5,9,3,3,.22,.12,.20]:[20,13,7,8,.25,.24,.46];
+   for(const scale of [1,.35]){
+     const seed=best.plan,d=lightDistance(seed[0],0);
+     for(let i=1;i<=48;i++){
+       if(i%8===1)await pause();
+       const [angle,height,headPitch,headYaw,aimY,dist,power]=[2,3,5,7,11,13,17].map((p,j)=>fraction(i,p)*axes[j]*scale);
+       const ev=power+2*Math.log2(clamp(d+dist,.85,3.2)/d);
+       // On the floor a one-degree correction is already a large shift.
+       // Include a fine grid with independent power and throw adjustments.
+       const delta=floor&&i<=27?{angle:i%3-1,headYaw:Math.floor((i-1)/3)%3-1,
+         dist:(Math.floor((i-1)/9)-1)*.04*(scale===1?1:.5)}:{angle,height,headPitch,headYaw,aimY,dist,ev};
+       const plan=move(seed,0,delta,1);
+       const trial=evaluate(plan);
+       probes++;
+       if(trial.error>=best.error-.001||!preserves(trial,best))continue;
+       if(floor){
+         if(trial.readings.some((v,j)=>j===1?v.absolute>Math.max(1.5,best.readings[j].absolute):
+           v.absolute>Math.max(j===2?3:1.5,base.readings[j].absolute)))continue;
+       }else if(trial.portrait.error>best.portrait.error)continue;
+       best=trial;
+     }
+   }
+   if(floor&&best.readings[3].absolute>.25){
+     // At short throw a half-degree move changes both receivers.
+     // Meter the wall separately, including its cast, without accepting
+     // a worse total or trading it for crushed fabric.
+     const seed=best,key=seed.plan[0],wall=seed.readings[3];
+     const gap=v=>Math.abs(v.rendered-v.target);
+     for(const angle of [-.5,.5])for(const yaw of [-1,0,1]){
+       await pause();
+       for(const dist of [-.02,-.01,0,.01,.02])for(const ev of [-.02,0,.02]){
+         const plan=move(seed.plan,0,{headYaw:yaw,dist,ev},1);
+         plan[0].angle=clamp(key.angle+angle,-180,180);
+         const q=evaluate(plan),w=q.readings[3];
+         probes++;
+         if(q.error>=best.error-.001||!preserves(q,best)||gap(w)>gap(wall)||w.absolute>=wall.absolute)continue;
+         if(q.readings.slice(0,3).some((v,i)=>v.absolute>seed.readings[i].absolute+.12))continue;
+         best=q;
+       }
+     }
+   }
+   return {best,probes};
+ }
+ return {families,fit,probe,balance,prompt,propose};
 })();

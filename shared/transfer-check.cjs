@@ -73,3 +73,63 @@ for(const delta of [bgDiff(out),bgDiff(transfer(sourceGray,[transition],70,65))]
 for(const pts of Object.values(curves))assert.ok(pts.every(([x,y],i)=>!i||x>pts[i-1][0]&&y>=pts[i-1][1]));
 assert.ok(grades[2][0]>=190&&grades[2][0]<=270);
 console.log('PASS separate clothing/background and warm transition to cool highlights in ACR',bgDiff(out));
+// A tightly toned reference without shared source hues. Test both
+// channel directions and keep the native transfer for multi-hue targets.
+for(const flip of [false,true]){
+ const a=strip(Array.from({length:192},(_,i)=>[i+40,i+4,i+15]));
+ const b=strip(Array.from({length:192},(_,i)=>flip?[i+57,i+12,i+7]:[i+13,i+12,i+58]));
+ const m=engine.fit(profile(a),[profile(b)]);
+ assert.ok(m.palette);
+ for(const pts of Object.values(m.palette))assert.ok(pts.every(([x,y],i)=>!i||x>pts[i-1][0]&&y>=pts[i-1][1]));
+ const check=engine.render(prepare(a),m,100,100);
+ const mid=pixels(check)[90];
+ assert.ok(flip?mid[0]-mid[2]>35:mid[2]-mid[0]>35);
+ assert.deepEqual(engine.render(prepare(a),m,0,0).data,a.data);
+ assert.equal(engine.fit(profile(b),[profile(b)]).palette,null);
+ assert.equal(engine.fit(profile(a),[profile(b),profile(a)]).palette,null);
+}
+const hues=strip(Array.from({length:192},(_,i)=>i%2?[i+60,i,i]:[i,i+40,i+60]));
+assert.equal(engine.fit(profile(ramp),[profile(hues)]).palette,null);
+const warmRamp=strip(Array.from({length:256},(_,x)=>[x+32,x,x-32]));
+assert.equal(engine.fit(profile(ramp),[profile(warmRamp)]).palette,null);
+console.log('PASS strong reference casts, reversible controls, identity and multi-hue fallback');
+{
+ // Dark source with a small highlight tail vs a bright, tightly grouped
+ // single-hue reference. The middle must move without losing either end.
+ const src=strip(Array.from({length:200},(_,i)=>{
+   const v=i<120?8+.4*i:56+(i-120)*2.45;
+   return [v+36,v,v+1];
+ }));
+ const ref=strip(Array.from({length:200},(_,i)=>{
+   const v=i<70?12+i*.8:178+(i-70)*.28;
+   return [v+5,v,v+48];
+ }));
+ const model=engine.fit(profile(src),[profile(ref)]);
+ assert.ok(model.palette);
+ const pts=model.palette.RGB;
+ assert.ok(pts.every(([x,y],i)=>y>=0&&y<=255&&(!i||x>pts[i-1][0]&&y>=pts[i-1][1])));
+ const y=prepare(engine.render(prepare(src),model,100,100)).k;
+ assert.ok(y[100]>155&&y[10]<70&&y[100]<y[190]);
+ console.log('PASS bright reference midtones and monotone roll-off');
+}
+{
+ const source=strip(Array.from({length:64},(_,i)=>gray(i<24?40:i<40?195:i%2?152:132)));
+ const flat=strip(Array.from({length:64},()=>[122,127,180]));
+ const copy=()=>{const out=new ImageData(64,32);out.data.set(flat.data);return out};
+ const out=copy(),identity=Uint8Array.from({length:256},(_,i)=>i);
+ engine.recover(source,out,identity);
+ assert.deepEqual(out.data,flat.data);
+ const compressed=identity.map(v=>80+v*.3);
+ engine.recover(source,out,compressed,0);
+ assert.deepEqual(out.data,flat.data);
+ engine.recover(source,out,compressed);
+ const at=x=>4*(x+64*12);
+ assert.ok(out.data[at(51)]>out.data[at(50)]);
+ for(const x of [23,24,25])assert.equal(out.data[at(x)],122);
+ for(let j=0;j<out.data.length;j+=4){
+   assert.ok(Math.abs(out.data[j]-122)<=8);
+   assert.equal(out.data[j+2]-out.data[j],58);
+   assert.equal(out.data[j+3],255);
+ }
+ console.log('PASS compressed texture, edge isolation, neutral offset and identity');
+}

@@ -53,6 +53,17 @@ const colorTransfer=(()=>{
      return clamp(.5+.5*v/(v<0?-cool:warm));
    });
  }
+ function area(img,rect,manual=false){
+   return rect||(!manual&&typeof printFrame==='function'?printFrame(img):null);
+ }
+ function restorePaper(img,out,bounds){
+   if(!bounds)return out;
+   const [l,t,r,b]=bounds,w=img.width;
+   const copy=(a,z)=>out.data.set(img.data.subarray(4*a,4*z),4*a);
+   copy(0,t*w);copy(b*w,w*img.height);
+   for(let y=t;y<b;y++){copy(y*w,y*w+l);copy(y*w+r,(y+1)*w)}
+   return out;
+ }
  function profile(img,rect){
    const key=rect?.join(',')||'full',hit=profiles.get(img);
    if(hit?.key===key)return hit;
@@ -62,6 +73,7 @@ const colorTransfer=(()=>{
    const hist=Array.from({length:4},()=>new Uint32Array(256));
    // A bounded stratified sample keeps a large set of references inexpensive.
    const count=Math.min(196608,n),sample=new Uint32Array(count);
+   let totalChroma=0,vivid=0,ux=0,uy=0,mass=0;
    for(let s=0;s<count;s++){
      const i=Math.floor((s+(n===count ? .5:((Math.imul(s,2654435761)>>>0)+.5)/4294967296))*n/count);
      const j=4*((t+Math.floor(i/width))*img.width+l+i%width);
@@ -69,6 +81,11 @@ const colorTransfer=(()=>{
      const r=d[j],g=d[j+1],b=d[j+2];
      hist[0][enc(.2126*lin[r]+.7152*lin[g]+.0722*lin[b])]++;
      hist[1][r]++;hist[2][g]++;hist[3][b]++;
+     const chroma=Math.max(r,g,b)-Math.min(r,g,b);
+     totalChroma+=chroma;
+     if(chroma>=24){
+       vivid++;ux+=r-g;uy+=b-g;mass+=Math.hypot(r-g,b-g);
+     }
      const temp=temperature(r,g,b);
      if(Math.abs(temp)>=4)temper[96+temp]++;
    }
@@ -81,6 +98,7 @@ const colorTransfer=(()=>{
      const k=enc(.2126*lin[r]+.7152*lin[g]+.0722*lin[b]);
      const bins=groups[zone[k]];
      add(bins[0],1,r,g,b);
+     bins[0].sumY=(bins[0].sumY||0)+k;
      const skin=skinAt(mask,i%img.width,Math.floor(i/img.width),r,g,b);
      const color=clamp((Math.max(r,g,b)-Math.min(r,g,b)-4)/26);
      const heat=warm[96+temperature(r,g,b)];
@@ -96,7 +114,7 @@ const colorTransfer=(()=>{
      }
    }
    for(const row of groups)for(const v of row)if(v.n)v.rgb=[v.r/v.n,v.g/v.n,v.b/v.n];
-   const p={key,mask,hist,groups,count,warm};
+   const p={key,mask,hist,groups,count,warm,totalChroma,vivid,direction:Math.hypot(ux,uy)/(mass||1)};
    profiles.set(img,p);return p;
  }
  // Corresponding percentiles produce monotone points even when source values repeat.
@@ -157,6 +175,90 @@ const colorTransfer=(()=>{
    }
    return shift;
  }
+ // A tightly graded reference can have no hue correspondence with the
+ // source. Measure the spread around each luminance band's mean colour.
+ function paletteFit(src,refs){
+   if(refs.length!==1||src===refs[0])return null;
+   const target=refs[0];
+   if(target.count<1024||src.count<512)return null;
+   const quantile=(p,q)=>{
+     let n=0;
+     return p.hist[0].findIndex(v=>(n+=v)>=q*p.count);
+   };
+   if(quantile(target,.95)-quantile(target,.05)<80||quantile(src,.95)-quantile(src,.05)<45)return null;
+   const rows=target.groups.map(g=>g[0]).filter(v=>v.n>=target.count*.002);
+   const chroma=rows.reduce((s,v)=>s+v.n*(Math.max(...v.rgb)-Math.min(...v.rgb)),0);
+   // Flat patches, multi-colour scenes and identity transfers stay on
+   // the paired, skin-aware path. Tiny saturated accents cannot trigger it.
+   if(chroma<target.count*18||chroma<target.totalChroma*.90||
+      target.vivid<target.count*.30||target.direction<.80)return null;
+   // A nearly neutral input with a uniform white-balance shift needs
+   // no suppression of competing hues. Keep the conventional ACR controls.
+   if(src.vivid<src.count*.08){
+     const middle=rows.filter(v=>v.sumY/v.n>=48&&v.sumY/v.n<=208);
+     const casts=middle.map(v=>Math.max(...v.rgb)-Math.min(...v.rgb));
+     if(casts.length<2||Math.max(...casts)-Math.min(...casts)<12)return null;
+   }
+   if(src.hist.every((h,c)=>h.every((v,i)=>v*target.count===target.hist[c][i]*src.count)))return null;
+   const samples=rows.map(v=>({y:v.sumY/v.n,cast:v.rgb.map(x=>x-v.sumY/v.n)}));
+   const curves={};
+   // Clamp the local slope of the quantile map. Large uniform backgrounds
+   // should not force a step in a face or flatten all of the cloth detail.
+   const anchors=[];
+   for(const q of [.01,.05,.15,.25,.4,.5,.6,.75,.9,.95,.99]){
+     const x=quantile(src,q),y=quantile(target,q);
+     if(x<5||x>250||x-(anchors.at(-1)?.[0]||0)<5)continue;
+     anchors.push([x,y]);
+   }
+   if(anchors.length<3)return null;
+   // A narrow upper quartile often represents the same lit backdrop.
+   // Anchor its brightness before reserving headroom for speculars.
+   const shoulder=quantile(target,.75);
+   const start=quantile(src,.75);
+   const compressed=quantile(target,.95)-shoulder<.55*(quantile(src,.95)-start);
+   const lift=compressed?clamp((quantile(target,.5)-quantile(src,.5))/140):0;
+   // A flat, bright backdrop can put P50 close to P75. In that case
+   // follow the measured slope instead of imposing a dark midtone.
+   const span=start-quantile(src,.5);
+   const ratio=(shoulder-quantile(target,.5))/Math.max(1,span);
+   const focus=lift*clamp((.28-ratio)/.18)*clamp(span/48);
+   const midSlope=.28-focus*.215;
+   const toe=quantile(src,.15);
+   const tone=[[0,Math.min(16,round(quantile(target,.01)*.45))]];
+   for(const [x,y] of anchors){
+     const [px,py]=tone.at(-1),dx=x-px;
+     const gain=compressed&&y>=shoulder?.97:.92;
+     // Lift the transition toward the bright median without raising the toe.
+     const adjust=lift*clamp((x-16)/16)*(13+focus*6)-3*focus*clamp((2*toe-x)/Math.max(1,toe));
+     const v=clamp(x+gain*(y-x)+adjust,py+(.22-.14*focus)*dx,Math.min(py+(4.25+1.8*focus)*dx,252-.22*(255-x)));
+     const ceiling=shoulder-2*lift+2*focus+(x-start)*(x<=start?midSlope:.25);
+     const limit=255+lift*(ceiling-255);
+     tone.push([x,round(Math.min(v,Math.max(0,limit)))]);
+   }
+   tone.push([255,Math.max(248,tone.at(-1)[1]+1)]);
+   // Reserve contrast in the shoulder as well. Work backwards to avoid
+   // lifting highlights when a large, flat backdrop dominates the histogram.
+   for(let i=tone.length-2;i>=0;i--){
+     const [x,y]=tone[i+1],pt=tone[i];
+     const slope=compressed?(x<=start?midSlope:.22):.40;
+     pt[1]=Math.min(pt[1],round(y-slope*(x-pt[0])));
+   }
+   curves.RGB=tone;
+   for(const [c,key] of ['红','绿','蓝'].entries()){
+     const pts=[];
+     for(const x of [0,16,32,48,64,80,96,112,128,144,160,176,192,208,224,240,255]){
+       let sum=0,n=0;
+       for(const p of samples){
+         const w=Math.exp(-.5*((x-p.y)/14)**2);
+         sum+=w*p.cast[c];n+=w;
+       }
+       const fade=clamp(x/24)*clamp((255-x)/24);
+       pts.push([x,clamp(round(x+fade*sum/(n||1)),pts.at(-1)?.[1]||0,255)]);
+     }
+     curves[key]=pts;
+   }
+   return curves;
+ }
  function fit(src,refs){
    if(last&&src===last.src&&refs.length===last.refs.length&&refs.every((p,i)=>p===last.refs[i]))return last;
    const targets=refs.length?refs:[src];
@@ -170,11 +272,13 @@ const colorTransfer=(()=>{
      const f=clamp((k-centers[i])/(centers[j]-centers[i]||1));
      return Float32Array.from(knots[i],(v,c)=>v+(knots[j][c]-v)*f);
    });
-   last={src,refs,tone,rgb,offsets,semantic:!!src.mask?.background&&targets.every(t=>t.mask?.background)};
+   last={src,refs,tone,rgb,offsets,palette:paletteFit(src,refs),semantic:!!src.mask?.background&&targets.every(t=>t.mask?.background)};
    return last;
  }
  function current(){
-   return fit(profile(photo.image,box),refs.map(r=>profile(referenceView(r).img)));
+   return fit(profile(photo.image,area(photo.image,box,currentStudy()?.crop)),refs.map(r=>{
+     const b=referenceView(r);return profile(b.img,area(b.img,null,b.crop));
+   }));
  }
  function field(p,model){
    const hit=fields.get(p);
@@ -208,10 +312,49 @@ const colorTransfer=(()=>{
    }
    fields.set(p,{model,delta});return delta;
  }
+ // Restore only fine luminance variations compressed by the palette curve.
+ // Ignore strong boundaries and keep the same offset in all three channels.
+ function recover(input,out,lut,strength=1,levels){
+   const {width:w,height:h}=input;
+   if(!strength||w<16||h<16||!lut)return;
+   const gain=new Float32Array(256);
+   for(let v=8;v<248;v++)gain[v]=strength*(.75+.08*clamp((lut[64]-128)/64))*clamp((.9-(lut[v+8]-lut[v-8])/16)/.6);
+   const k=levels||new Uint8Array(w*h),data=out.data;
+   if(!levels){
+     const d=input.data;
+     for(let i=0,j=0;i<k.length;i++,j+=4)k[i]=enc(.2126*lin[d[j]]+.7152*lin[d[j+1]]+.0722*lin[d[j+2]]);
+   }
+   const offsets=[-1,1,-w,w,-2,2,-2*w,2*w];
+   for(let y=2;y<h-2;y++)for(let i=y*w+2;i<y*w+w-2;i++){
+     const v=k[i],a=gain[v];
+     if(!a)continue;
+     let sum=0,weight=1;
+     for(const off of offsets){
+       const diff=v-k[i+off],s=Math.max(0,1-Math.abs(diff)/72);
+       sum+=diff*s;weight+=s;
+     }
+     const j=i*4,r=data[j],g=data[j+1],b=data[j+2];
+     const delta=round(clamp(a*sum/weight,-Math.min(8,r,g,b),Math.min(8,255-r,255-g,255-b)));
+     data[j]+=delta;data[j+1]+=delta;data[j+2]+=delta;
+   }
+ }
  function render(p,model,strength,toneAmount){
    const {d,w,h,k}=p,out=new ImageData(w,h),data=out.data;
    if(!strength&&!toneAmount){data.set(d);return out}
    const colorScale=strength/100,yScale=toneAmount/100;
+   if(model.palette){
+     const {RGB,红,绿,蓝}=model.palette;
+     const luma=table(RGB),lut=[红,绿,蓝].map(table);
+     // Suppress competing hues gradually before adding the reference cast.
+     const blend=1-(1-colorScale)**2,match=1-(1-yScale)**(2+clamp((luma[64]-128)/64));
+     for(let i=0,j=0;i<k.length;i++,j+=4){
+       const y=k[i]+match*(luma[k[i]]-k[i]),v=round(y);
+       for(let c=0;c<3;c++)data[j+c]=y+(1-blend)*(d[j+c]-k[i])+blend*(lut[c][v]-v);
+       data[j+3]=d[j+3];
+     }
+     recover(p.image,out,luma,match,k);
+     return out;
+   }
    const delta=field(p,model),tone=model.tone;
    for(let i=0,j=0,u=0;i<k.length;i++,j+=4,u+=3){
      const y=yScale*tone[k[i]];
@@ -223,7 +366,7 @@ const colorTransfer=(()=>{
    return out;
  }
  function evidence(){
-   const {src}=current(),target=profile(currentRef().img);
+   const {src}=current(),b=currentRef(),target=profile(b.img,area(b.img,null,b.crop));
    const label=p=>p.mask?'人像分割＋范围外估计':'按颜色估计';
    const value=(row,i)=>{
      const bin=row[i];
@@ -238,5 +381,5 @@ const colorTransfer=(()=>{
      '<table style="width:100%;font-variant-numeric:tabular-nums"><tbody><tr><td>亮度</td><td>A 原片</td><td>B 参考</td></tr>'+grid+'</tbody></table>'+
      '<p>肤色权重　A '+fraction(src)+'（'+label(src)+'） · B '+fraction(target)+'（'+label(target)+'）。颜色估计可能包含相近的物体。</p>';
  }
- return {rememberSkin,profile,fit,current,render,evidence};
+ return {area,recover,restorePaper,rememberSkin,profile,fit,current,render,evidence};
 })();

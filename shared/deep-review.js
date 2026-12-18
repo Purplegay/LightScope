@@ -152,7 +152,7 @@ const deepReview=(()=>{
      signal.throwIfAborted();
      if(changed())throw Error('灯位已调整，请重新拟合');
      progress(prior?'接续多方案拟合 · 起始误差 '+prior.best.error.toFixed(2):'测量目标图…');
-     const result=await reviewFit.run({light,source:photo.image,ref:s.ref?.img,rect:(light?lightingRect():box)?.slice(),initial,ask,progress,signal,prior});
+     const result=await reviewFit.run({light,source:photo.image,ref:s.ref?.img,refCrop:s.ref?.crop,sourceCrop:currentStudy()?.crop,rect:(light?lightingRect():box)?.slice(),initial,ask,progress,signal,prior});
      if(valid(s)&&!signal.aborted){
        if(changed()){
          s.result=s.control=null;
@@ -185,7 +185,7 @@ const deepReview=(()=>{
    const r=s.result;
    return {model:s.model,analysis:r.analysis,applied:!!s.applied,source:r.single?'假设底片':light?r.renderer:'A → B',
      portrait:r.best.portrait?{before:r.first.portrait,after:r.best.portrait}:undefined,
-     modelFit:r.modelFit,receivers:r.best.readings?{aligned:r.aligned,initial:r.first.readings,final:r.best.readings,grid:r.best.globalError,mannequin:r.best.mannequin}:undefined,comparison:r.comparison?.map(({image,...scores})=>scores),baseline:r.first.error,final:r.best.error,tuning:r.tuning?.summary,changes:r.changes,local:r.best.local,rounds:r.rows,confidence:r.confidence,evidence:r.proof,limitations:r.explain,observations:r.notes};
+     midtones:r.midtones,modelFit:r.modelFit,receivers:r.best.readings?{aligned:r.aligned,initial:r.first.readings,final:r.best.readings,grid:r.best.globalError,mannequin:r.best.mannequin}:undefined,comparison:r.comparison?.map(({image,...scores})=>scores),baseline:r.first.error,final:r.best.error,tuning:r.tuning?.summary,changes:r.changes,local:r.best.local,rounds:r.rows,confidence:r.confidence,evidence:r.proof,limitations:r.explain,observations:r.notes};
  }
  function mount(){
    if(job&&!valid(job.state))cancel();
@@ -200,7 +200,7 @@ const deepReview=(()=>{
    if(!rows.length)return '';
    const sw=c=>'<span><i class="reviewChip" style="background:'+hex(c)+'"></i>'+hex(c)+'</span>';
    return '<div class="reviewDiff reviewLocal"><b>局部复核</b><b>目标</b><b>复核渲染</b>'+
-     rows.map(q=>'<span>'+escHtml(q.name)+'</span>'+sw(q.goal)+sw(q.rgb)+
+     rows.map(q=>'<span>'+escHtml(q.name)+'</span>'+sw(q.goal)+(q.rgb?sw(q.rgb):'<span>样本不足</span>')+
        (q.name.endsWith('蓝高光')?'<small>蓝比绿高　目标 '+(q.goal[2]-q.goal[1])+' · 渲染 '+(q.rgb[2]-q.rgb[1])+'</small>':'')+
        (!q.retained?'<small>该色仍有偏差，可在 ACR 面板继续微调。</small>':'')).join('')+'</div>';
  }
@@ -279,6 +279,7 @@ const deepReview=(()=>{
    if(job)html+=btn('stop',job.queued?'停止拟合和后续推理':job.fitting?'停止本次拟合':'停止本次推理');
    if(r){
      const dp=v=>Number.isFinite(v)?v.toFixed(2):'—';
+     const detail=r.modelFit?.detailFit;
      const plan=r.best.plan;
      const info=light?plan.map((l,i)=>'#'+(i+1)+' '+l.role+' '+l.angle+'° / 仰 '+l.height+'° / '+l.ev+' EV · '+l.hex+headAxes.map(([key,label])=>headAngle(l,key)?' · '+label+' '+headAngle(l,key)+'°':'').join('')+(r.tuning?' · 灯距 '+lightDistance(l,i).toFixed(2)+' m · 照射高度 '+lightAim(l).toFixed(2)+' m':'')).join('　'):
        Object.entries(plan.basic).map(([k,v])=>k+' '+v).join('　');
@@ -287,7 +288,10 @@ const deepReview=(()=>{
        '<b>摄影师视角</b><p>'+escHtml(r.analysis)+'</p></section>';
      html+='<div class="reviewImages">'+names.map(n=>'<figure><canvas></canvas><figcaption>'+n+'</figcaption></figure>').join('')+'</div>'+
        '<div class="reviewTop"><b>误差 '+dp(r.first.error)+' → '+dp(r.best.error)+'</b><span>可信度 · '+r.confidence+'</span></div>'+
+       (r.midtones?'<div class="reviewDiff"><b>中位亮度 '+r.midtones.before+' → '+r.midtones.after+'　参考 '+r.midtones.goal+'</b><br>'+
+         r.rows.map((row,i)=>'第 '+(i+1)+' 轮 · '+escHtml(row.reason)).join('<br>')+'</div>':'')+
        (light?portraitTable(r):'')+
+       (detail?'<p>'+detail.label+' · 联调 '+detail.probes+' 次，'+(detail.before-detail.after>=.005?'综合误差 '+dp(detail.before)+' → '+dp(detail.after):'综合误差改善不足 0.01')+'</p>':'')+
        (r.comparison?'<details open><summary>独立拟合 · 综合误差越低越好</summary><div class="reviewImages">'+
          r.comparison.map(q=>'<figure><canvas></canvas><figcaption>'+q.name+' · '+q.count+'盏<br>'+dp(q.initial)+' → '+dp(q.error)+'<br>网格 '+dp(q.globalError)+(q.faceGap!=null?'<br>脸部亮度差 '+dp(q.faceGap):'')+(q.eligible?'':q.faceRejected?'<br>面部受光偏离':'<br>缺少已识别光源')+'</figcaption></figure>').join('')+
          '</div><p>从「'+r.modelFit.origin+'」继续调灯。各方案先固定灯数，分别调整灯位、方向、距离和功率。</p></details>':'')+
@@ -298,7 +302,12 @@ const deepReview=(()=>{
        '<p>'+(r.improvement<.005?'未测出明显改善，沿用起始方案。':light?'保留有局部依据的彩光，再比较渲染误差。':'先核对局部颜色，再比较整体误差。')+escHtml(r.proof)+'</p>'+
        '<details><summary>查看每轮误差与方案</summary><p>'+(s.numerical?'未调用模型':'本机模型 · '+escHtml(s.model))+'<br>预览采样误差，越低越接近目标。'+
        (light?r.renderer+'，采用中性材质，忽略原图纹理。':'比较亮度、彩度、分段偏色与溢出。')+'</p>'+
-       r.rows.map((row,i)=>'<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.trials?.some(t=>t.name)?row.trials.map(t=>'#'+t.lamp+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的调整方向，沿用原方案。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
+       r.rows.map((row,i)=>row.curve?
+         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>数值对照 '+dp(row.previous)+' · 模型试算 '+row.probes+' 次<br>'+
+         (row.delta?'模型建议量（从暗到亮）<br>亮度 '+row.delta.tone.join(' / ')+'<br>红 '+row.delta.red.join(' / ')+'　蓝 '+row.delta.blue.join(' / ')+'<br>':'')+
+         (row.probes?'首次 '+dp(row.proposal)+' · 保留 '+dp(row.kept)+' · 拦下 '+row.blocked+' 次退步<br>':'')+
+         escHtml(row.reason)+(r.notes[i]?'<br>模型依据 · '+escHtml(r.notes[i]):'')+'</p>':
+         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.trials?.some(t=>t.name)?row.trials.map(t=>'#'+t.lamp+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的调整方向，沿用原方案。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
        '<p>'+escHtml(info)+'</p></details><p>'+escHtml(r.explain)+'</p>'+
        (s.applied?btn('quick','撤回复核，恢复应用前参数'):btn('apply',light?'应用到灯阵':'应用到 ACR 面板',true,!!job));
    }

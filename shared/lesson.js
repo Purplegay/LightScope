@@ -48,7 +48,7 @@ function lessonData(withColors=false){
  const channel=(text,i,label)=>stamp(text,'混色通道 · '+label,[tint(lensReader.hues[i],.82,.55)],label);
  const sample=p=>tint(p.SrcHue*60,p.SrcSat,p.SrcLum);
  const meanColor=c=>tint(c.h,c.s/100,c.l/100);
- const out=[],ref=currentRef(),target=ref?.study||study,a=study,m=recipe?.measured;
+ const out=[],ref=currentRef(),pair=stylePair(),a=pair.a,target=pair.b||a,m=recipe?.measured;
  const add=(title,rows)=>out.push({title,rows:rows.filter(Boolean)});
  const plan=acrPlan(),kind=plan.label;
  const basic=Object.entries(plan.basic||{}).filter(([,v])=>Number.isFinite(v));
@@ -92,7 +92,8 @@ function lessonData(withColors=false){
  const mid=target.median-a.median,high=target.high-a.high,low=target.low-a.low;
  const shift=(x)=>Math.abs(x)<5?'保持':x>0?'提亮':'压低';
  add('明暗与曲线 · 照片判断',[
-   !recipe&&ref&&plan.curves?.RGB&&'建议的 RGB 复合曲线仅修正基本滑块之后的亮度差。先套基本参数，再按节点微调。',
+   plan.palette&&'参考图色调集中，先用基本面板的饱和度压低原色，再调 RGB 亮度曲线和红、绿、蓝通道。想保留更多原片颜色，可将饱和度往 0 调。',
+   !plan.palette&&!recipe&&ref&&plan.curves?.RGB&&'建议的 RGB 复合曲线仅修正基本滑块之后的亮度差。先套基本参数，再按节点微调。',
    ref?'灰度 P5 / P50 / P95 从 A 的 '+[a.low,a.median,a.high].join(' / ')+' 到 B 的 '+[target.low,target.median,target.high].join(' / ')+'。同一主体、相近构图时，先'+shift(mid)+'中间调，再'+shift(low)+'阴影、'+shift(high)+'亮部。':'灰度 P5 / P50 / P95 为 '+[a.low,a.median,a.high].join(' / ')+'。导入参考 B 后可比较明暗层次。',
    '在 ACR 中先核对基础配置和白平衡。使用 VisionLOG 灰片时先做一次技术还原，已经还原的照片跳过。用 RGB 复合曲线控制反差，观察高光还剩多少纹理。',
    '试双倒 S 时可对照「优化饱和度」0 和 100，保持曲线节点不变。检查脸颊和嘴唇是否偏色，高光断层则减小邻近节点的斜率变化。']);
@@ -171,7 +172,7 @@ function handout(){
  const lines=['光谱暗房 · 复现教学','当前 A　'+photos[active].name+(box?'（选区）':''),currentRef()?'参考 B　'+currentRef().name+(currentRef().crop?'（已裁切）':''):'单图分析',lensNote()];
  const review=deepReview.summary(false);
  if(review?.applied)lines.push('深度复核 · '+review.source+' · 可信度 '+review.confidence,review.evidence,review.limitations);
- if(review?.applied)for(const q of review.local||[])if(q.guard)lines.push(q.name+' · 目标 '+hex(q.goal)+' · 复核渲染 '+hex(q.rgb));
+ if(review?.applied)for(const q of review.local||[])if(q.guard)lines.push(q.name+' · 目标 '+hex(q.goal)+' · 复核渲染 '+(q.rgb?hex(q.rgb):'样本不足'));
  for(const {title,rows} of lessonData())lines.push('',title,...rows);
  download('光谱暗房-复现讲义.txt','\uFEFF'+lines.join('\r\n'),'text/plain;charset=utf-8');
 }

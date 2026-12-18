@@ -330,6 +330,19 @@
      }
      group.add(bounce,bounce.target);
    }
+   // Approximate the second diffuse return of a measured rear wall.
+   // A vertical Lambertian patch faces into the room. Its irradiance
+   // falls with distance to the floor pool and both incidence cosines.
+   const wall=floor.userData.wallReturn;
+   if(wall&&Math.abs(cx)<2.8){
+     const z=floor.userData.limit-.6+.95*(cx/5.6)**2,d=cz-z,h=1.1,r2=d*d+h*h;
+     const received=flux/Math.PI*d*h/(r2*r2);
+     const area=Math.min(4,Math.PI*r2*.5);
+     const spill=new T.SpotLight(color.clone().multiplyScalar(wall),received*area/Math.PI,10,1.55,1,2);
+     spill.position.set(cx,h,z+.02);
+     spill.target.position.set(cx,h,z+1);
+     group.add(spill,spill.target);
+   }
    return group;
  }
  // Share the same surface and exposure assumptions across all compared
@@ -364,6 +377,7 @@
    };
    room.userData.backdrop.position.z=profile?.wallShift||0;
    room.userData.floor.userData.limit=-1.8+room.userData.backdrop.position.z;
+   room.userData.floor.userData.wallReturn=profile?.wall||0;
    set(room.userData.floor,profile?.floor);
    set(room.userData.wall,profile?.wall);
    // Two coarse wall reflectances, never a copy of the source texture.

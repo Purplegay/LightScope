@@ -6,9 +6,9 @@ function toneOffset(y,b){
    ((b['阴影']||0)*(1-y)**3*y+(b['高光']||0)*y**3*(1-y))*.015+
    ((b['黑色']||0)*(1-y)**5+(b['白色']||0)*y**5)*.002;
 }
-function matchTones(basic,curves,ref){
+function matchTones(basic,curves,ref,source=info){
  const samples=[1,5,15,30,50,70,85,95,99].map(q=>{
-   const v=info.q(q);
+   const v=source.q(q);
    return [v,clamp(v+.6*(ref.stats.q(q)-v),v-55,v+55)];
  });
  const gray=x=>255*clamp(x/255*2**(basic['曝光 EV']/2.2)+toneOffset(x/255,basic));
@@ -41,9 +41,9 @@ function matchTones(basic,curves,ref){
 }
 // Fit a reproducible global approximation to the same neutral response as
 // colour transfer. Keep the highlight wheel independent of the warm roll-off.
-function fitPhotoColor(ref,basic,curves,grades){
- const source=colorTransfer.profile(photo.image,box);
- const target=colorTransfer.profile(ref.img);
+function fitPhotoColor(ref,basic,curves,grades,srcRect=box){
+ const source=colorTransfer.profile(photo.image,srcRect);
+ const target=colorTransfer.profile(ref.img,ref.area);
  const model=colorTransfer.fit(source,[target]);
  const gray=new ImageData(256,1);
  for(let v=0;v<256;v++)gray.data.set([v,v,v,255],4*v);
@@ -90,6 +90,8 @@ function acrPlan(){
  const direct=file&&!file.raw&&(file.xmp||!m||Object.keys(file.curves||{}).length||file.hsl||file.grades||file.points?.length);
  if(direct)return {...file,label:file.xmp?'XMP 记录值':'LUTLens 拟合值'};
  const basic={},hsl=[[],[],[]],grades=[],curves={};
+ const paper=!!(ref&&!box&&!currentStudy()?.crop&&printFrame(photo.image));
+ let reference=ref,origin=study;
  const limit=x=>clamp(round(x),-35,35);
  if(m){
    basic['黑色']=limit(m.black*2);
@@ -101,16 +103,25 @@ function acrPlan(){
      grades.push([round(h)%360,clamp(round(s*70),0,45),0]);
    });
  }else if(ref){
-   matchTones(basic,curves,currentRef());
-   fitPhotoColor(currentRef(),basic,curves,grades);
+   const b=currentRef(),area=colorTransfer.area(b.img,null,b.crop);
+   const srcRect=colorTransfer.area(photo.image,box,currentStudy()?.crop);
+   const model=colorTransfer.fit(colorTransfer.profile(photo.image,srcRect),[colorTransfer.profile(b.img,area)]);
+   if(model.palette)return {paper,label:'参考色调曲线',suggested:true,palette:true,
+     basic:{'饱和度':-96},curves:structuredClone(model.palette),points:[],grades:[]};
+   const {stats,study:target}=styleView(b);
+   const source=paper?styleView(currentStudy()).stats:info;
+   reference=target;
+   if(paper)origin=styleView(currentStudy()).study;
+   matchTones(basic,curves,{stats},source);
+   fitPhotoColor({...b,area},basic,curves,grades,srcRect);
  }
  lensReader.colors.forEach((_,i)=>{
-   const a=study.hsl[i],b=ref?.hsl[i],c=m?.colors[i];
+   const a=origin.hsl[i],b=reference?.hsl[i],c=m?.colors[i];
    const v=c?[c.hue_delta,c.sat_delta,c.lum_delta]:
      a&&b&&Math.min(a.share,b.share)>=.003?[b.h-a.h,b.s-a.s,b.l-a.l]:[null,null,null];
    v.forEach((n,j)=>hsl[j].push(n==null?null:limit(n*(j===0?1.3:.65))));
  });
- return {basic,hsl,grades,curves,points:[],label:m?'LUT 采样建议值':ref?'双图建议值':'未载入参考',suggested:true};
+ return {paper,basic,hsl,grades,curves,points:[],label:m?'LUT 采样建议值':ref?'双图建议值':'未载入参考',suggested:true};
 }
 function acrRows(plan){
  const bar=(key,val,max=100,ink='var(--accent)')=>{
@@ -171,6 +182,9 @@ function renderAcr(input,plan,group,probe){
  const calibration=has('calibration')&&calibrationLut(plan.calibration);
  const enabled=has('tone'),value=k=>enabled?base[k]||0:0;
  const {hsl,rgb,hues}=lensReader,scale=2**clamp(value('曝光 EV')/2.2,-5,5);
+ // For a single-palette grade, suppress original colours before the
+ // channel curves so the reference cast survives desaturation.
+ const mono=plan.palette&&value('饱和度')<0?-value('饱和度')/100:0;
  const curves=Object.fromEntries(Object.entries(plan.curves||{}).map(([k,p])=>[k,table(p)]));
  const cr=(k,x)=>curves[k]?curves[k][round(clamp(x)*255)]/255:x;
  const ramps=plan.grades?.map(([h,s,l])=>rgb(h||0,clamp((s||0)/100),.5).map(v=>(v-.5)*.38+(l||0)/350));
@@ -185,6 +199,10 @@ function renderAcr(input,plan,group,probe){
  }
  for(let j=0;j<input.data.length;j+=4){
    let c=[input.data[j]/255,input.data[j+1]/255,input.data[j+2]/255];
+   if(mono){
+     const y=enc(.2126*lin[input.data[j]]+.7152*lin[input.data[j+1]]+.0722*lin[input.data[j+2]])/255;
+     c=c.map(v=>v+(y-v)*mono);
+   }
    let y=.213*c[0]+.715*c[1]+.072*c[2];
    if(enabled){
      const d=toneOffset(y,base);
@@ -199,7 +217,7 @@ function renderAcr(input,plan,group,probe){
      const [dh,ds,dl]=weights[Math.floor(h)%360],f=clamp(5*s);
      h=(h+dh*.35*f+360)%360;s=clamp(s*(1+ds/100));l=clamp(l+dl*f*.0025);
    }
-   s=clamp(s*(1+value('饱和度')/100+(1-s)*value('自然饱和度')/100));
+   s=clamp(s*(1+(mono?0:value('饱和度'))/100+(1-s)*value('自然饱和度')/100));
    if(has('point')&&plan.points){
      const H=h,S=s,L=l;
      if(probe?.pick){probe.hsl=[H,S,L];return}
@@ -226,15 +244,16 @@ function renderAcr(input,plan,group,probe){
    for(let k=0;k<3;k++)out.data[j+k]=255*c[k];
    out.data[j+3]=255;
  }
- return out;
+ if(plan.palette&&has('curve'))colorTransfer.recover(input,out,curves.RGB);
+ return plan.paper?colorTransfer.restorePaper(input,out,printFrame(input)):out;
 }
 function previewStats(img){
- const p=prepare(img),bounds=box?.map((v,i)=>Math[i<2?'floor':'ceil'](v*(i%2?p.h/photo.h:p.w/photo.w)));
+ const p=prepare(img),bounds=colorTransfer.area(photo.image,box,currentStudy()?.crop)?.map((v,i)=>Math[i<2?'floor':'ceil'](v*(i%2?p.h/photo.h:p.w/photo.w)));
  const a=analyze(p,bounds);
  return {shadow:(a.counts[0]+a.counts[1])/a.n,median:a.q(50),high:a.q(95),clip:a.clip/a.n};
 }
 function previewCheck(before,after){
- const ref=currentRef()?.study;
+ const ref=styleView(currentRef())?.study;
  const row=(name,key,format=String)=>'<span>'+name+'</span><b>'+format(before[key])+'</b><b class="result">'+format(after[key])+'</b>'+(ref?'<b>'+format(ref[key])+'</b>':'');
  const risks=[];
  if(after.clip>before.clip+.005)risks.push('通道触顶增加，先回退曝光或高光。');

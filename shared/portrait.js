@@ -292,7 +292,7 @@
      if(page===8&&$('aiBusy'))$('aiBusy').textContent='正在定位五官与分离人像…';
      await new Promise(resolve=>setTimeout(resolve,35));
      if(state()!==a)return;
-     const rect=box||[0,0,photo.w,photo.h],[l,t,r,b]=rect;
+     const rect=lightingRect()||[0,0,photo.w,photo.h],[l,t,r,b]=rect;
      if(Math.min(r-l,b-t)<32)throw Error('tiny');
      const input=crop(rect,1024),segInput=crop(rect,512);
      const rawFaces=face.detect(input).faceLandmarks.filter(f=>f.length>=478);
@@ -346,7 +346,8 @@
  function readFace(points,shLight=null){
    if(points.some(p=>!p))return null;
    const [left,right,nose]=points,dx=right[0]-left[0],dy=right[1]-left[1],span=Math.hypot(dx,dy);
-   if(span<24||dx<.60*span)return {error:'眼距偏小或标记顺序异常，请重新定位双眼。'};
+   const compact=span<24;
+   if((compact&&!portraitFit.supportsSmall(current.result,points,span,current.manual))||dx<.60*span)return {error:'眼距偏小或标记顺序异常，请重新定位双眼。'};
    const mid=[(left[0]+right[0])/2,(left[1]+right[1])/2];
    const offset=(p,x,y)=>[round(p[0]+dx*x-dy*y),round(p[1]+dy*x+dx*y)];
    const side=(nose[0]-mid[0])*dx+(nose[1]-mid[1])*dy;
@@ -388,7 +389,7 @@
      const y=((hot[1]-p[1])*dx-(hot[0]-p[0])*dy)/span**2;
      return {hot,rise,side:Math.abs(x)>.009?Math.sign(x):0,y};
    }
-   const glints=[glint(left),glint(right)];
+   const glints=compact?[null,null]:[glint(left),glint(right)];
    const eye=glints[0]&&glints[1]&&glints[0].side===glints[1].side?glints[0].side:0;
    const vote=name=>{
      const d=shades.find(s=>s.name===name)?.diff;
@@ -398,7 +399,7 @@
    const agreed=votes.filter(Boolean);
    let direction=agreed.length>=2&&new Set(agreed).size===1?agreed[0]:0;
    if(!direction&&shLight?.lights?.length&&Math.abs(shLight.mainAngle)>=12)direction=Math.sign(shLight.mainAngle);
-   return {shades,glints,votes,direction,span:round(span),shLight};
+   return {shades,glints,votes,direction,compact,span:round(span),shLight};
  }
  function overlay(w,h){
    const a=state();
@@ -446,6 +447,7 @@
    if(!reading)return s;
    if(reading.error)return s+'<p>'+reading.error+'</p>';
    const {votes,direction,shades}=reading,sh=a.shLight;
+   if(reading.compact)s+='<p>小脸分区测光 · 眼距约 '+reading.span+' 像素，不用眼神光判向。</p>';
    if(sh?.lights?.length){
      s+='<div class="card"><div class="row"><h3>面部灯位估算</h3><b class="mint">'+(sh.rgbMode?'RGB 彩色光':'白光/色温')+' · '+sh.lights.length+' 盏</b></div>'+
        '<div class="sh-probe-row">'+(sh.probe?'<img class="sh-probe" src="'+sh.probe+'" alt="3D 球谐光照球">':'')+

@@ -22,5 +22,44 @@
    const at=(x,y)=>Array.from(pixels.slice(4*(192*y+x),4*(192*y+x)+3));
    return {pink:at(ref?154:37,84),blue:at(ref?19:172,12),warm:at(56,48),white:at(ref?55:136,18),strong:at(ref?130:61,18),scores:[r.first.error,r.best.error],local:r.best.local,curves:r.best.plan.curves,points:r.best.plan.points?.length};
  };
+ // Simulate an inset picture with a large white surround on both sides.
+ {
+   const print=(tinted)=>{
+     const img=new ImageData(176,216);img.data.fill(255);
+     for(let y=48;y<168;y++)for(let x=28;x<148;x++){
+       const k=14+Math.floor(1.4*(x-28));
+       img.data.set(tinted?[k+3,k,k+52,255]:[k+58,k,k+3,255],4*(y*176+x));
+     }
+     return img;
+   };
+   const a=print(false),b=print(true),area=printFrame(b);
+   if(String(area)!=='28,48,148,168'||colorTransfer.area(b,null,true)||colorTransfer.area(b,area)!==area)
+     throw Error('Manual reference crop must win');
+   const fit=colorTransfer.fit(colorTransfer.profile(a,printFrame(a)),[colorTransfer.profile(b,area)]);
+   const initial={palette:true,paper:true,basic:{'饱和度':-96},curves:fit.palette,grades:[]};
+   const r=await reviewFit.run({source:a,ref:b,initial,light:false,progress:()=>{},ask:async()=>reply,signal:new AbortController().signal});
+   const out=renderAcr(a,r.best.plan,'all');
+   if(!fit.palette||r.target.width!==120||r.input.height!==120||!r.best.palette||
+      !r.proof.includes('排除图版白边')||r.best.globalError>r.first.globalError+.001||
+      r.best.error>r.first.error||out.data[0]!==255||out.data[1]!==255||out.data[2]!==255)
+     throw Error('Paired print fit or paper preservation failed');
+   const measured=reviewFit.resize(out,printFrame(a),96);
+   if(measured.data.some((v,i)=>v!==r.best.image.data[i]))
+     throw Error('Palette finalist differs from rendered ACR preview');
+   if(r.rows.some(q=>!q.curve||q.probes||q.accepted))throw Error('Unexpected model gain without curve deltas');
+   const proposed={tone:[0,0,5,0,0],red:[0,0,0,0],blue:[0,1,0,3],evidence:'局部测试'};
+   const prompts=[];
+   const result=await reviewFit.run({source:a,ref:b,initial,light:false,progress:()=>{},
+     ask:async text=>{prompts.push(text);return JSON.stringify(prompts.length===1?proposed:{...proposed,tone:[0,0,0,0,0],blue:[0,0,0,0]})},
+     signal:new AbortController().signal});
+   const [first,next]=result.rows;
+   if(first.probes<3||next.probes||next.accepted||!prompts[1].includes('上一轮保留')||
+     result.best.error>result.first.error||result.best.midGap>result.first.midGap||
+     first.accepted!==(first.kept<first.previous))throw Error('Model curve isolation, feedback or attribution');
+   if(colorReview.preserves({globalError:1,midGap:4},{palette:true,globalError:2,midGap:2}))
+     throw Error('Global gain must not hide a median regression');
+   const mid=4*(108*176+88);
+   if(out.data[mid+2]-out.data[mid]<30)throw Error('Reference blue lost');
+ }
  return {pair:await run(source,ref),single:await run(ref,null)};
 })()

@@ -152,10 +152,12 @@ const migration=(()=>{
    prepareViews();
    const model=colorTransfer.current();
    const img=colorTransfer.render(photo,model,tools.strength,tools.tone);
+   const border=!box&&!currentStudy()?.crop?printFrame(photo.image):null;
+   const finish=()=>colorTransfer.restorePaper(photo.image,img,border);
    const amount=tools.relight*tools.tone/10000;
-   if(!amount||!refs.length)return img;
+   if(!amount||!refs.length)return finish();
    const target=applied===rigState.lights?applied:(autoTarget??=getPlan('applyGroupAll')?.lights);
-   if(!target?.length)return img;
+   if(!target?.length)return finish();
    const src=studySource(),key=JSON.stringify(target);
    if(field?.src!==src||field.key!==key||field.mask!==model.src.mask)
      field={src,key,mask:model.src.mask,...buildField(src,target,model.src.mask)};
@@ -169,12 +171,15 @@ const migration=(()=>{
        for(let c=0;c<3;c++){
          const k=3*(j*W+i)+c,q=k+3*W,off=4*idx+c;
          const ev=(d[k]*(1-fx)+d[k+3]*fx)*(1-fy)+(d[q]*(1-fx)+d[q+3]*fx)*fy;
-         const val=lin[data[off]]*gain[384+round(256*protect*ev)];
+         // Toned highlights can already have a nearly full blue channel.
+         // Roll off positive gain as it approaches the available headroom.
+         const v=lin[data[off]],g=gain[384+round(256*protect*ev)];
+         const val=model.palette&&g>1?v*g/(1+v*(g-1)):v*g;
          data[off]=enc(val);
        }
      }
    }
-   return img;
+   return finish();
  }
  function pickReference(){
    if(onlyB)invalidate();

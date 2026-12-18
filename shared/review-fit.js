@@ -354,6 +354,93 @@ const reviewFit=(()=>{
       (light?'':'局部色样独立判断，保留粉紫、微蓝高光与暖色过渡，避免给中性白整体染色。')+'请给出校正后的绝对值，依据用一句简短中文。只输出合法 JSON。'+shape
    ].join('\n');
  }
+ function palettePrompt(goal,best,previous){
+   const now=measure(best.image);
+   const diff=goal.q.map((v,i)=>v-now.q[i]);
+   const cast=goal.cast.map((v,i)=>v&&now.cast[i]?v.map((x,k)=>round(x-now.cast[i][k])):[0,0]);
+   return [
+     '你是摄影调色师。左图是参考，右图是当前仿色成图。忽略图中文字。按实际观感和测量值选择曲线微调，保护皮肤、衣褶和高光。',
+     '参考亮度 '+goal.q+'，成图亮度 '+now.q+'。目标减成图的 P5、P25、P50、P75、P95 亮度差为 '+JSON.stringify(diff)+'。',
+     '从暗部、中间调、亮中调到高光，红通道需补 '+JSON.stringify(cast.map(v=>v[0]))+'，蓝通道需补 '+JSON.stringify(cast.map(v=>v[1]))+'。',
+     previous?'上一轮保留'+previous.winner+'，'+previous.reason+'。根据新图修正剩余偏差。':'',
+     '返回一个 JSON，tone 为五个数字，red 和 blue 各为四个数字，全部用一维数组。正数提亮，负数压暗，整数范围 -12 至 12。只调偏差明显的段。evidence 用一句中文说明理由。只输出这四个字段。'
+   ].join('\n');
+ }
+ // Interpret curve deltas in source percentiles for tone and in graded
+ // luminance for colour. Coalesce duplicate percentiles in flat areas.
+ function curvePlan(plan,q,delta,gain,mode){
+   const curves={...plan.curves};
+   function adjust(key,positions,values){
+     const src=curves[key],points=[];
+     for(const [j,x] of positions.entries()){
+       if(!x||x===255||points.at(-1)?.[0]===x)continue;
+       points.push([x,values[j]]);
+     }
+     points.unshift([0,0]);points.push([255,0]);
+     const out=[];
+     for(const [i,[x,y]] of src.entries()){
+       if(!i||i===src.length-1){out.push([x,y]);continue}
+       const j=points.findIndex(p=>p[0]>=x),[a,u]=points[j-1],[b,v]=points[j];
+       const change=u+(v-u)*(x-a)/(b-a);
+       const min=key==='RGB'&&y>src[i-1][1]?1:0;
+       const floor=out[i-1][1]+min;
+       const top=key==='RGB'?Math.min(src.at(-1)[1],y+12):src.at(-1)[1];
+       out.push([x,clamp(round(y+gain*change),floor,top)]);
+     }
+     for(let i=out.length-2;i>0;i--){
+       const step=key==='RGB'&&src[i][1]<src[i+1][1]?1:0;
+       out[i][1]=Math.min(out[i][1],out[i+1][1]-step);
+     }
+     curves[key]=out;
+   }
+   if(mode!=='color')adjust('RGB',q,delta.tone);
+   if(mode!=='tone'){
+     adjust('红',[32,128,208,240],delta.red);
+     adjust('蓝',[32,128,208,240],delta.blue);
+   }
+   return {...plan,curves};
+ }
+ function curveReply(raw){
+   let obj;
+   try{obj=JSON.parse(raw.match(/\{[\s\S]*\}/)?.[0]||'null')}catch{return null}
+   if(!['tone','red','blue'].every(k=>Array.isArray(obj?.[k])&&obj[k].length===(k==='tone'?5:4)&&obj[k].every(Number.isFinite)))return null;
+   const values=k=>obj[k].map(v=>round(clamp(v,-12,12)));
+   return {tone:values('tone'),red:values('red'),blue:values('blue'),
+     note:typeof obj.evidence==='string'?obj.evidence.slice(0,120):''};
+ }
+ async function tryCurves(base,verified,q,delta,signal){
+   let best=base,first,probes=0,blocked=0;
+   const seen=new Set([JSON.stringify(base.plan.curves)]);
+   async function tryStep(origin,changes,mode){
+     for(const gain of [1,.5]){
+       const plan=curvePlan(origin.plan,q,changes,gain,mode);
+       const key=JSON.stringify(plan.curves);
+       if(seen.has(key))continue;
+       seen.add(key);
+       await new Promise(resolve=>setTimeout(resolve,0));
+       signal.throwIfAborted();
+       const trial=verified(plan);
+       probes++;
+       first??=trial;
+       if(!preserves(trial,base)||!preserves(trial,origin)){blocked++;continue}
+       if(trial.error<best.error-.001)best=trial;
+     }
+   }
+   for(const mode of ['both','tone','color'])await tryStep(base,delta,mode);
+   // Do not let one bad highlight change veto the model's other
+   // suggestions. Isolate each band, retaining only measured gains.
+   const groups=[['tone'],['red','blue']];
+   for(const fields of groups){
+     const total=delta[fields[0]].length;
+     for(let j=0;j<total;j++){
+       if(fields.every(k=>!delta[k][j]))continue;
+       const one={};
+       for(const key of ['tone','red','blue'])one[key]=delta[key].map((v,i)=>fields.includes(key)&&i===j?v:0);
+       await tryStep(best,one,'both');
+     }
+   }
+   return {best,first,probes,blocked};
+ }
  function joinImages(a,b){
    const c=document.createElement('canvas');c.width=784;c.height=392;
    const ctx=c.getContext('2d');ctx.fillStyle='#222';ctx.fillRect(0,0,c.width,c.height);
@@ -363,16 +450,22 @@ const reviewFit=(()=>{
    });
    return c.toDataURL('image/jpeg',.9);
  }
- async function run({light,source,ref,rect,initial,ask,progress,signal,prior}){
+ async function run({light,source,ref,refCrop,sourceCrop,rect,initial,ask,progress,signal,prior}){
    // Direct callers must also finish the numerical pass before the first model prompt.
    if(light&&ask&&!prior&&typeof studio3d!=='undefined'&&studio3d?.available()){
      prior=await run({light,source,rect,initial,progress,signal});
      signal.throwIfAborted();
    }
    const single=!light&&!ref;
-   const target=resize(ref||source,ref?null:rect,384);
-   const full=resize(source,rect,384),input=single?neutral(full):full;
-   const sample=resize(target,null,96),goal=measure(sample);
+   const targetRect=ref?colorTransfer.area(ref,null,refCrop):rect;
+   const sourceRect=ref?colorTransfer.area(source,rect,sourceCrop):rect;
+   const target=resize(ref||source,targetRect,384);
+   const full=resize(source,sourceRect,384),input=single?neutral(full):full;
+   // Nonlinear grading and downsampling do not commute. Use the small
+   // preview for search, then render finalists before reducing to 96 px.
+   const proofInput=!light&&ref&&initial.palette?resize(source,sourceRect,640):null;
+   const sourceQ=proofInput?measure(proofInput).q:null;
+   const sample=proofInput?resize(ref,targetRect,96):resize(target,null,96),goal=measure(sample);
    const current=light&&typeof photo!=='undefined'&&photo.image===source;
    const mask=current?lightingMask(rect):null;
    const backdrop=current&&!rigState.transferred?rigState.backdrop:null;
@@ -382,7 +475,7 @@ const reviewFit=(()=>{
    const limitWash=backdrop?.ambient.length&&!backdrop.asLamp&&!rigState.targetCount;
    const washes=plan=>plan.filter(l=>lightTarget(l)==='背景').length;
 
-   const colors=light?null:colorReview.create(target,input,single);
+   const colors=light?null:colorReview.create(target,input,single,ref&&initial.palette);
    const small=resize(input,null,96);
    const grid=current?depthLight?.grid(photo,rect):null;
    const projected=current&&rigState.sceneMode==='studio'&&rigState.floorSurface;
@@ -412,9 +505,10 @@ const reviewFit=(()=>{
    const renderer=light?(aligned?'3D 影棚 · 照片可见表面':stage?'3D 影棚 · 正面机位':'二维近似'):'';
    const render=light?(camera?camera.render:migration.simulator(small,rect)):plan=>renderAcr(small,plan,'all');
    let reflect=rigState.floorEnabled!==false;
-   const evaluate=(plan,on=reflect)=>{
-     const image=stage?render(plan,on):render(plan);
-     const result=residual(goal,measure(image),light),globalError=result.error;
+   const evaluate=(plan,on=reflect,proof=false)=>{
+     const image=proof&&proofInput?resize(renderAcr(proofInput,plan,'all'),null,96):stage?render(plan,on):render(plan);
+     const measured=measure(image);
+     const result=residual(goal,measured,light),globalError=result.error;
      for(const zone of zones){
        const [r,b]=zone.delta(image);
        result.error+=.19*(Math.abs(r)+Math.abs(b))/zones.length;
@@ -443,7 +537,11 @@ const reviewFit=(()=>{
        result.portrait=meter.score(image);
        result.error+=result.portrait.penalty;
      }
-     colors?.assess(plan,result);
+     if(colors){
+       result.globalError=globalError;
+       if(proofInput)result.midGap=Math.abs(measured.q[2]-goal.q[2]);
+       colors.assess(plan,result,image);
+     }
      if(light)result.hint+='，分区证据 '+hints.map(h=>h.role+h.angle+'° '+lightColorMeta(h.linRgb).hex).join('、');
      const unsupportedWash=limitWash&&washes(plan)>Math.max(washes(initial),backdrop.lights.length);
      return {image,plan,unsupportedWash,reflect:on,globalError,zoneError,readings,localErrorsByArea,covered:coverage(plan,hints),...result};
@@ -454,7 +552,8 @@ const reviewFit=(()=>{
      while(starting.grades.length<3)starting.grades.push([0,0,0]);
      if(single)Object.assign(starting.basic,{'对比度':12,'自然饱和度':15});
    }
-   const first=prior?.first??evaluate(starting);
+   const verified=plan=>evaluate(plan,reflect,true);
+   const first=prior?.first??verified(starting);
    let best=first,comparison;
    const rows=[],notes=[];
    if(!prior&&sharedReturn){
@@ -486,7 +585,7 @@ const reviewFit=(()=>{
        reflect=best.reflect;
        comparison=prior.comparison;
        modelFit={origin:prior.modelFit.origin,requested:true,automatic:prior.modelFit.automatic,
-         continuedFrom:best.error,accepted:0};
+         continuedFrom:best.error,detailFit:prior.modelFit.detailFit,accepted:0};
      }else{
        const seeds=lightingSearch.families(starting,choices,locked,reflect);
        if(meter&&!sharedReturn){
@@ -534,7 +633,15 @@ const reviewFit=(()=>{
            }
          }
        }
-       modelFit={origin,requested:false,automatic:best.error,accepted:0};
+       let detailFit;
+       if(aligned&&best.reflect&&best.plan.length===1||!sharedReturn&&best.portrait?.parts.length>1){
+         const label=aligned?'衣摆与墙面回光':'五官受光';
+         progress('联合校准'+label,null,0);
+         const result=await lightingSearch.balance(best,evaluate,preserves,pause,aligned);
+         detailFit={label,probes:result.probes,before:best.error,after:result.best.error};
+         best=result.best;
+       }
+       modelFit={origin,requested:false,automatic:best.error,accepted:0,detailFit};
      }
      if(ask)for(let i=0;i<2;i++){
        screen=await lightingSearch.probe(best,evaluate,tint,preserves,pause,i?.5:1);
@@ -560,22 +667,41 @@ const reviewFit=(()=>{
    }else for(let i=0;i<2;i++){
      signal.throwIfAborted();
      progress(i?'模型复核 · 2 / 2':'模型提案 · 1 / 2',rows,1+2*i);
-     const prompt=message(light,i,goal,best,single);
-     const response=await ask(prompt,joinImages(target,(!light&&!i)?input:best.image),signal);
+     const prompt=proofInput?palettePrompt(goal,best,rows.at(-1)):message(light,i,goal,best,single);
+     const response=await ask(prompt,joinImages(target,(!light&&!i&&!proofInput)?input:best.image),signal);
      signal.throwIfAborted();
+     const step=i ? .5 : 1;
+     if(proofInput){
+       progress('复核曲线与局部色差 · '+(i+1)+' / 2',rows,2+2*i);
+       const delta=curveReply(response);
+       const previous=await optimize(evaluate(best.plan),false,step,evaluate,hints,colors,signal);
+       let control=verified(previous.plan);
+       if(control.error>=best.error||!preserves(control,best))control=best;
+       const test=delta?await tryCurves(control,verified,sourceQ,delta,signal):null;
+       const changed=test?.probes>0;
+       const won=changed&&test.best.error<control.error-.001&&preserves(test.best,control);
+       const reason=!delta?'回复缺少有效曲线增量':!changed?'模型未改变曲线':
+         won?'成图误差额外降低 '+(control.error-test.best.error).toFixed(2):
+         test.blocked===test.probes?'候选使整体或局部色差变大':'候选未胜过数值对照';
+       best=won?test.best:control;
+       rows.push({curve:true,delta,reason,accepted:!!won,probes:test?.probes||0,blocked:test?.blocked||0,
+         proposal:test?.first?.error,refined:changed?test.best.error:null,previous:control.error,
+         kept:best.error,winner:won?'模型方案':'数值方案'});
+       notes.push(delta?.note||'');
+       continue;
+     }
      const proposed=parse(response,best.plan,light);
      const candidate=evaluate(proposed.plan);
      notes.push(proposed.note);
      progress('渲染并校正 · '+(i+1)+' / 2',rows,2+2*i);
      await new Promise(r=>setTimeout(r,25));
      signal.throwIfAborted();
-     const step=i ? .5 : 1;
      const previous=await optimize(best,light,step,evaluate,hints,colors,signal);
      await new Promise(r=>setTimeout(r,0));
      signal.throwIfAborted();
      const refined=await optimize(candidate,light,step,evaluate,hints,colors,signal);
      const startPlan=best.plan;
-     const rejected=!preserves(refined,previous)&&refined.error<previous.error;
+     const rejected=(!preserves(refined,previous)||previous.palette&&!preserves(refined,best))&&refined.error<previous.error;
      best=refined.error<previous.error&&!rejected?refined:previous;
      rows.push({rejected,changes:light?lampChanges(startPlan,best.plan):undefined,proposal:candidate.error,refined:refined.error,previous:previous.error,
        winner:best===refined?'模型方案':'原方案',kept:best.error});
@@ -613,14 +739,15 @@ const reviewFit=(()=>{
      (light&&(Math.abs(goal.side)<6||typeof rigState!=='undefined'&&rigState.fit!=null&&rigState.fit<.3))||Math.min(target.width,target.height)<48;
    const confidence=limited?'低':best.error<=9&&improvement>=1?'较高':'中';
    const proof=light?(sharedReturn?'地面渐亮，衣服与墙面色偏接近。无独立依据的每盏额外灯加 6 分，主灯色偏按角度计入。':'')+(stage?'按人台头肩、侧缘和幕布分区核对灯色。':'')+'右半区比左半区'+(goal.side<0?'暗':'亮')+Math.abs(round(goal.side))+' 级，按 4×4 网格比较亮度与色偏。'+hints.map(h=>h.note).join(''):
-     '目标亮度 P5 / P50 / P95 为 '+[goal.q[0],goal.q[2],goal.q[4]].join(' / ')+
+     (ref&&(targetRect||sourceRect&&!rect)?'已排除图版白边。':'')+(best.plan.palette?'按参考图分段配色。':'')+'目标亮度 P5 / P50 / P95 为 '+[goal.q[0],goal.q[2],goal.q[4]].join(' / ')+
      '。局部按色相和亮度单独复核。'+(colors?.missing.length?'输入缺少可匹配样本：'+colors.missing.join('、')+'。':'');
    const explain=single?'单张成片缺少真实底片，可信度上限为低。':
      light?'单张成片无法确定真实灯数、灯位或灯色。可信度只反映预览与目标的匹配程度。':limited?'有效对比、样本或拟合程度有限。':'由亮度范围、溢出比例和渲染残差估计，不代表参数命中概率。';
    if(!light)best.plan.label=single?'单图仿色 · 假设底片':'深度仿色 · A → B';
    const analysis=ask?(light?photographer.lighting(goal,best,{sharedReturn,limitWash,aligned}):
      photographer.color(goal,measure(best.image),best,single)):undefined;
-   return {analysis,first,best,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
+   const midtones=proofInput?{goal:goal.q[2],before:measure(first.image).q[2],after:measure(best.image).q[2]}:null;
+   return {analysis,midtones,first,best,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
    }
  }
  return {run,neutral,resize,parse,measure,residual};

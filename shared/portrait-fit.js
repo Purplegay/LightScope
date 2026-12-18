@@ -43,6 +43,7 @@ const portraitFit=(()=>{
    const landmarks=reading?.span&&report?.points?.every(p=>p&&inside(...p));
    if(landmarks){
      label=report.manual?'手动定位':report.retried?'局部复检 · 478 点':'478 点';
+     if(reading.compact)label+=' · 小脸';
      function sample(name,sign,[x,y]){
        const center=project(name,sign,x,y);
        if(center==null||!inside(x,y))return;
@@ -105,5 +106,11 @@ const portraitFit=(()=>{
    return a.parts.every(({target,rendered},i)=>
      Math.abs(target-rendered)<=Math.max(58,Math.abs(target-b.parts[i].rendered)));
  }
- return {cluster,create,preserves};
+ function supportsSmall(result,points,span,manual){
+   if(manual||span<16||!result?.faces?.length)return false;
+   const face=cluster(result);
+   if(!face||span<.28*face.size||span>.82*face.size)return false;
+   return points.every(([x,y])=>Math.hypot(x-face.x,y-face.y)<.62*face.size);
+ }
+ return {cluster,create,preserves,supportsSmall};
 })();

@@ -368,6 +368,7 @@ const acrDesk=(()=>{
    node=selectedNode;
    const el=$('deskControls');
    el.innerHTML=switches()+
+     (p.palette?'<p>分段配色 · 先降低原色饱和度，再按明暗上色。将「饱和度」往 0 调可保留更多原色，通道曲线可微调参考色。</p>':'')+
      '<div id="deskExplain"><div class="impactRow"><canvas id="deskMap" aria-label="影响区域" hidden></canvas><div><p id="deskTip"></p><p id="deskImpact" aria-live="polite"></p></div></div>'+
      '<button id="deskCompare" type="button">本组对照</button><details><summary id="deskStepsCount"></summary><div id="deskStepsList"></div></details></div>'+
      '<fieldset class="deskFields" aria-label="'+groups[tab]+'" '+(state.off.has(tab)?'disabled':'')+'>'+body+'</fieldset>';

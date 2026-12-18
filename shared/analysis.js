@@ -226,10 +226,27 @@ function groupSetsCard(){
  }
  return s+'</div>';
 }
-function compareSummary(a,b){
+// All style readouts use the same area as the fitter. Keep the gallery
+// entry intact for display, cropping, and other workspaces.
+const styleStats=new WeakMap();
+function styleView(item){
+ if(!item||item.crop)return item;
+ const area=printFrame(item.img);
+ if(!area)return item;
+ if(!styleStats.has(item.img)){
+   const p=prepare(item.img),stats=analyze(p,area);
+   styleStats.set(item.img,{area,stats,study:signature(p,stats,area)});
+ }
+ return styleStats.get(item.img);
+}
+function stylePair(){
+ const b=styleView(currentRef()),a=box?null:styleView(currentStudy());
+ return {a:a?.study||study,b:b?.study,framed:!!(a?.area||b?.area)};
+}
+function compareSummary(a,b,framed=false){
  const row=(k,x,y)=>'<span>'+k+'</span><b>'+x+'</b><b>'+y+'</b>';
  const side=v=>v==null?'—':fmt(v)+' EV';
- return '<div class="stack"><div class="comparison">'+row(currentRef()?.crop?(box?'选区 / 裁切':'全图 / 裁切'):box?'选区 / 全图':'全图对比','A · 当前','B · 参考')+
+ return '<div class="stack"><div class="comparison">'+row(framed?'画面内对比':currentRef()?.crop?(box?'选区 / 裁切':'全图 / 裁切'):box?'选区 / 全图':'全图对比','A · 当前','B · 参考')+
  row('主色',paletteBar(a),paletteBar(b))+row('暗部面积',pct(a.shadow),pct(b.shadow))+
  row('灰度中位',a.median,b.median)+row('右 − 左',side(a.side),side(b.side))+
  row('暗 / 亮 P5–95',a.low+' – '+a.high,b.low+' – '+b.high)+'</div>'+
@@ -238,11 +255,14 @@ function compareSummary(a,b){
 function referencePanel(){
  const ref=currentRef();
  if(!ref)return groupSetsCard()+(photos.length>1?'<div class="grid">'+htmlBtn('从组照选','library')+'</div>':'')+lessonPanel();
+ const fit=colorTransfer.current(),pair=stylePair();
+ const strategy=fit.palette?'参考图色调集中。按亮度映射各段颜色，先压低原片杂色，再用分通道曲线着色。':
+   '预览对 '+refs.length+' 张参考等权匹配，按 19 个亮度区间分开处理冷暖色和肤色，并拟合 RGB 分通道曲线。';
  return groupSetsCard()+'<div id="references"></div>'+
- '<details id="migrationSettings" open><summary>迁移预览设置 · 色彩 / 明暗 / 重打光</summary><div class="grid">'+htmlBtn('还原初始迁移','restoreStyle')+htmlBtn('恢复 A 原片','originalStyle')+'</div><p>预览对 '+refs.length+' 张参考等权匹配，按 19 个亮度区间分开处理冷暖色和肤色，并拟合 RGB 分通道曲线。双图数据仅比较当前 A 与所选 B。'+(box?'A 使用选区。':'')+(ref.crop?'当前 B 仅分析裁切范围。':'')+'</p>'+
+ '<details id="migrationSettings" open><summary>迁移预览设置 · 色彩 / 明暗 / 重打光</summary><div class="grid">'+htmlBtn('还原初始迁移','restoreStyle')+htmlBtn('恢复 A 原片','originalStyle')+'</div><p>'+strategy+(pair.framed?'已排除图版白边。':'')+'双图数据仅比较当前 A 与所选 B。'+(box?'A 使用选区。':'')+(ref.crop?'当前 B 仅分析裁切范围。':'')+'</p>'+
  range('色彩匹配','strength',0,100,1,'%')+range('明暗匹配','tone',0,100,1,'%')+range('明暗中的重打光','relight',0,100,1,'%')+
  '<p>重打光只改变 A，设为 0 可单看风格。按灯位近似模拟，无法重建被遮挡的细节。<br><span id="migrationStatus">'+migration.status()+'</span></p><details id="transferEvidence"><summary>高光与过渡色取样</summary><div></div></details></details>'+
- lessonPanel()+'<details><summary>A/B 数据与暗部位置</summary>'+compareSummary(study,ref.study)+'</details>';
+ lessonPanel()+'<details><summary>A/B 数据与暗部位置</summary>'+compareSummary(pair.a,pair.b,pair.framed)+'</details>';
 }
 function updateStudyStatus(){
  const bar=$('studyStatus'),badge=$('groupBadge'),ref=currentRef(),set=refSets[activeRefSet];

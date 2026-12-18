@@ -8,6 +8,11 @@
    if(make(200))throw Error('Face inferred without any evidence');
    for(let y=15;y<35;y++)mask.masks[3].fill(225,y*w+30,y*w+49);
    mask.masks[3][w*95+94]=255;
+   const detected={...mask,faces:[{}]},small=[[31,22],[47,22],[39,30]];
+   if(!portraitFit.supportsSmall(detected,small,16,false)||
+     portraitFit.supportsSmall(detected,small,15,false)||portraitFit.supportsSmall(mask,small,16,false)||
+     portraitFit.supportsSmall(detected,small,16,true)||portraitFit.supportsSmall(detected,[...small,[84,80]],16,false))
+     throw Error('Compact face needs corroborating landmarks and a connected skin mask');
    if(make(200,{rect:[55,0,96,96]})||make(200,{camera:{...camera,foreground:()=>false}}))throw Error('Face outside crop or off mannequin');
    for(const [goal,bad] of [[210,36],[36,210]]){
      const meter=make(goal),a={portrait:meter.score(solid(goal))},b={portrait:meter.score(solid(bad))};
@@ -21,6 +26,19 @@
    img.data.fill(0,nose,nose+3);
    if(a.portrait.parts.length!==3||portraitFit.preserves({portrait:manual.score(img)},a))
      throw Error('Nose shadow ignored');
+ }
+ // A sub-degree stand move and a compensating head turn are needed
+ // together. Reject a lower total if it darkens a receiver.
+ {
+   const lamp={angle:0,height:8,ev:0,headYaw:0,role:'主灯',hex:'#FFFFFF'};
+   function evaluate(plan){
+     const l=plan[0],d=Math.abs(l.angle-.5)+Math.abs(headAngle(l,'headYaw')+1);
+     const unsafe=l.ev>.01;
+     return {plan,error:unsafe?0:1+d,readings:[0,unsafe?9:0,0,d].map(absolute=>({absolute,target:100,rendered:100-absolute}))};
+   }
+   const result=await lightingSearch.balance(evaluate([lamp]),evaluate,()=>true,async()=>{},true);
+   if(result.best.readings[3].absolute||result.best.readings[1].absolute||result.best.plan.length!==1)
+     throw Error('Joint wall and fold fit failed');
  }
  // Actual Qwen response shapes, with a single lamp number in brackets.
  {

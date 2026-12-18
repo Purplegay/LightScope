@@ -657,7 +657,8 @@ await check('$("cropDialog").scrollWidth<=$("cropDialog").clientWidth+1');
 await js('$("cropApply").click()');
 await check('paired&&pairView==="迁移预览"&&$("tagB").textContent.includes("已裁切")');
 await check('currentRef().study.shadow===.5&&currentRef().stats.n===19200&&currentRef().stats.q(99)<200&&$("pairB").width===160&&$("pairB").height===120');
-await check('report().comparison.crop.bottom===29&&frameSample.img.width===200&&beforeCrop!==JSON.stringify(styleMap())');
+// Automatic border exclusion and an identical explicit crop must agree.
+await check('report().comparison.crop.bottom===29&&frameSample.img.width===200&&beforeCrop===JSON.stringify(styleMap())&&colorTransfer.current().refs[0].count===19200');
 await js('swapPair()');await check('photo.w===200&&currentRef()===photos[0]');
 await js('swapPair();window.otherB=entry("另一张.png",photos[0].img);setRefs([frameSample,otherB]);refresh();$("references").lastChild.click()');
 await check('currentRef()===otherB&&report().style.crops[0].left===17&&!report().style.crops[1]');
@@ -669,6 +670,13 @@ for(const [type,offset] of [['mousePressed',0],['mouseMoved',30],['mouseReleased
 }
 await check('+$("cropMargins").children[2].querySelector("input").value>23');
 await js('$("cropDialog").close()');await check('currentRef().img.width===160');
+// A real content crop must still invalidate the transfer, when the same reference is reselected.
+await js('setRefs([frameSample]);refresh();window.beforeCrop=JSON.stringify(styleMap());window.beforeTone=JSON.stringify(colorTransfer.current().tone);$("cropB").click();const rightEdgeInput=$("cropMargins").children[2].querySelector("input");rightEdgeInput.value=63;rightEdgeInput.dispatchEvent(new Event("input",{bubbles:true}));$("cropApply").click()');
+// Changing only patch area changes the distribution but not the two patch colours.
+await check('currentRef().img.width===120&&colorTransfer.current().refs[0].count===14400&&beforeTone!==JSON.stringify(colorTransfer.current().tone)&&currentRef().study.shadow===2/3');
+// Removing the orange patch entirely also changes the per-band colour offsets.
+await js('$("cropB").click();const removeOrange=$("cropMargins").children[2].querySelector("input");removeOrange.value=103;removeOrange.dispatchEvent(new Event("input",{bubbles:true}));$("cropApply").click()');
+await check('currentRef().img.width===80&&colorTransfer.current().refs[0].count===9600&&beforeCrop!==JSON.stringify(styleMap())&&currentRef().study.shadow===1');
 await js('$("cropB").click();$("cropReset").click();$("cropApply").click()');
 await check('currentRef()===frameSample&&$("pairB").width===200');
 console.log('PASS reference crop, white margins, comparison, migration, drag, cancel and reset');
