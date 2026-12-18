@@ -75,7 +75,7 @@ const floorLight=(()=>{
      const lengths=bands.map(q=>q.run).sort((a,b)=>b-a);
      if(lengths.length>=2)pairedRows=Math.max(pairedRows,lengths[1]);
    }
-   const independent=pairedRows>=5||hints.some(q=>q.role==='背光'||colorAngleDeg(q.linRgb,back)>13||
+   const independent=pairedRows>=5||hints.some(q=>q.skinReturn||q.role==='背光'||colorAngleDeg(q.linRgb,back)>13||
      q.role==='轮廓'&&q.edgeContrast>18);
    const regions=[folds,upper,pool.flatMap(c=>c.low),wall].map(ids=>ids.map(i=>
      [(i%p.w+.5-l)/w,(Math.floor(i/p.w)+.5-t)/h]));
@@ -115,7 +115,7 @@ const floorLight=(()=>{
  }
  function summary(c){
    if(!c)return '';
-   const reason=c.independent?'另有双重阴影、背光、亮边或异色线索，保留原灯阵。':c.prefer?
+   const reason=c.independent?'另有双重阴影、背光、亮边、皮肤反射或异色线索，保留原灯阵。':c.prefer?
      '地面局部变亮，衣服下沿与墙面色偏接近，推测为同一盏灯的地板反射。':'单灯反射对局部色偏的解释较弱，保留原灯阵。';
    return '<p class="rig-note">自动初估 · 可信度低<br>'+reason+'</p>'+
      (c.prefer&&studio3d?.available()?'<p>模拟假设 · 墙距 '+(2.4-c.profile.wallShift).toFixed(2)+' m，地面反射率 '+round(c.profile.floor*100)+'%，相机曝光补偿 +'+c.profile.exposure.toFixed(1)+' EV。仅供对照。</p>':'')+'<div class="grid">'+

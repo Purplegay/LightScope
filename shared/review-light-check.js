@@ -49,6 +49,19 @@
    const good=await offer([1]);
    if(!good.count||good.trials.length!==2||!good.winner||good.winner.error>=1||(await offer([1,2])).count||(await offer([99])).count)
      throw Error('Model lamp or search direction parsing');
+   const wash={...lamp,role:'背景',angle:136};
+   const start=score([lamp,wash]);
+   const check=(data,guard=()=>true,locked=false)=>lightingSearch.propose(JSON.stringify(data),start,
+     plan=>({...score(plan),error:plan.length===1?0:score(plan).error}),null,null,guard,async()=>{},locked,2);
+   const mixed=await check({subject:'人物染光',lamp:1,secondLamp:2,search:['明暗','墙面']});
+   if(mixed.trials.map(t=>t.lamp).join()!=='1,2'||mixed.subject!=='人物染光')throw Error('Two-lamp proposal lost');
+   const more=lightingSearch.alternative(start,mixed,[mixed],[{i:1,key:'red'}],[]);
+   if(more?.lamp!==2||more.search[0]!=='色差'||lightingSearch.alternative(start,mixed,[],[],[]))
+     throw Error('Repeated search did not try another measured direction');
+   const remove={subject:'装饰本色',lamp:2};
+   if((await check(remove)).winner?.plan.length!==1||(await check(remove,q=>q.plan.length===2)).winner||
+      (await check(remove,()=>true,true)).winner||(await check({...remove,lamp:1})).winner)
+     throw Error('Decoration test bypassed protected lamp or fixed count');
  }
  // A smooth floor pool and a lower-facing fold, mirrored and recoloured.
  // Go through automatic selection, never a manual one-light cap.
@@ -132,6 +145,33 @@
      reEstimateRig(0);
    }
  }
+ // A white highlight must not turn yellow on purple paint. A smooth
+ // two-colour wash and a repeated saturated wash survive either orientation.
+ for(const sign of [1,-1])for(const kind of ['white','mix','red']){
+   const width=240,height=180,frame=new ImageData(width,height);
+   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+     const u=sign<0?width-1-x:x,left=u<120;
+     const g=Math.exp(-(((u-198)/32)**2+((y-60)/40)**2));
+     const a=Math.min(1,y/130),v=85+x*.28-y*.15;
+     const base=kind==='white'?[147,134,236]:left?[125+56*a,175-16*a,255]:[164+86*a,150,255];
+     const r=left?132:160+.45*y;
+     const patch=left?u>22&&u<50&&y<135:u>178&&u<208&&y>27;
+     const rgb=u>70&&u<170?[v,v,v]:kind==='red'?(patch?[r,r*.19,r*.12]:[127,74,30]):base.map(c=>c+(255-c)*g);
+     frame.data.set([...rgb,255],4*(y*width+x));
+   }
+   const p=prepare(frame);
+   const mask={w:width,h:height,rect:[0,0,width,height],masks:Array.from({length:6},()=>new Uint8Array(width*height))};
+   for(let i=0;i<width*height;i++)mask.masks[0][i]=i%width>70&&i%width<170?0:255;
+   for(const seg of [null,mask]){
+     const study=studyBackdrop(p,null,seg);
+     const wash=estimateSceneLighting(p,null,0,study,seg).lights.filter(l=>l.role==='背景');
+     if(kind==='white'&&(wash.length||!study?.wall.every(Boolean)))throw Error('White highlight changed wall colour');
+     if(kind==='mix'&&(wash.length!==2||!wash.some(l=>l.angle*sign<0&&l.hue>205&&l.hue<240)||
+       !wash.some(l=>l.angle*sign>0&&l.hue>270&&l.hue<310)))throw Error('Gradient wash lost '+JSON.stringify(wash));
+     if(kind==='red'&&(wash.length!==1||wash[0].angle*sign<=0||Math.min(wash[0].hue,360-wash[0].hue)>15))
+       throw Error('Shared red wash lost to orange frame');
+   }
+ }
  const sample=new ImageData(96,80);
  for(let y=0;y<80;y++)for(let x=0;x<96;x++){
    const c=x<38?[145,177,255]:x>58?[239,158,255]:[202,202,202];
@@ -146,6 +186,66 @@
  for(let i=0;i<96*80;i++)masks[i%96>58?4:0][i]=255;
  const seg={masks,rect:[0,0,96,80],w:96,h:80};
  if(sceneColorCues(prepare(sample),null,seg).some(pink))throw Error('Clothing alone triggered pink');
+ // The same wall gradient can be paint. Require a cast inside the skin
+ // boundary and independent wall support before promoting a weak wash.
+ for(const sign of [-1,1])for(const kind of ['return','side','flat','sleeve','paint','sticker','wrong','neutral','tiny']){
+   const w=160,h=160,frame=new ImageData(w,h),masks=Array.from({length:6},()=>new Uint8Array(w*h));
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const u=sign>0?x:w-1-x,i=y*w+x,body=u>=36&&u<116&&y<116;
+     const skin=body&&y>=65&&u>=68&&kind!=='sleeve';
+     masks[body?(skin?2:4):0][i]=255;
+     const a=kind==='flat'?190:118+u*.74;
+     let rgb=u<80?[95,95,95]:[a,a*.19,a*.11];
+     if(body)rgb=skin?[222,192,166]:[93,94,98];
+     const dist=kind==='side'?116-u:116-y;
+     if(body&&u>=82&&dist<=6&&y>=74&&kind!=='paint'&&(kind!=='tiny'||u===99)){
+       const f=kind==='sticker'?1:1-dist/7;
+       const tint=kind==='wrong'?[.015,.06,.78]:kind==='neutral'?[.25,.25,.25]:[.78,.018,.01];
+       rgb=[222,192,166].map((v,j)=>enc(lin[v]*(1-f+f*tint[j])));
+     }
+     frame.data.set([...rgb,255],4*i);
+   }
+   const p=prepare(frame),seg={w,h,rect:[0,0,w,h],masks};
+   const study=studyBackdrop(p,null,seg),hits=study?.lights||[];
+   const yes=kind==='return'||kind==='side';
+   if(!yes&&hits.length)throw Error('False skin return '+kind);
+   if(yes){
+     const lamp=hits[0];
+     if(hits.length!==1||lamp.angle*sign<=0||!lamp.skinReturn||lamp.hue>14||
+       !lamp.note.includes('皮肤')||study.ambient.length)throw Error('Missing skin return '+kind+' '+sign);
+     if(skinReturnLoss(lamp.skinReturn,lamp.linRgb)>.1||skinReturnLoss(lamp.skinReturn,[.1,.2,.9])<3||
+       coversLampTint(lamp,lightColorMeta([1,.22,.01])))throw Error('Skin cast not protected');
+     if((studyBackdrop(p,null,null)?.lights.length||0)>0)throw Error('Inferred skin without segmentation');
+   }
+ }
+ // The warm skin just inside the shoulder is brighter than the
+ // saturated strip. Neither a gold accessory nor the wall sets the tint.
+ for(const side of [-1,1])for(const kind of ['red','orange','fabric','speck']){
+   const w=160,h=160,frame=new ImageData(w,h);
+   const masks=Array.from({length:6},()=>new Uint8Array(w*h));
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const u=side>0?x:w-1-x,index=w*y+x,edge=u===119&&y>=44&&y<88;
+     const body=u>=40&&u<120,skin=body&&y>=36&&y<92&&kind!=='fabric';
+     masks[body?(skin?2:4):0][index]=255;
+     let rgb=body?[138,101,81]:u>=120?[215,161,110]:[110,110,110];
+     if(body&&u>=114&&y>=44&&y<88)rgb=[230,170,126];
+     if(edge&&(kind!=='speck'||y===57))rgb=kind==='orange'?[226,130,24]:[226,54,22];
+     frame.data.set([...rgb,255],index*4);
+   }
+   const hits=rimEvidence(prepare(frame),null,{w,h,rect:[0,0,w,h],masks});
+   const rim=hits.find(q=>q.angle*side>0);
+   if(!rim||hits.length!==1)throw Error('Missing or duplicate rim '+kind);
+   const expected=kind==='red'?9:kind==='orange'?31:25;
+   if(Math.abs(rim.hue-expected)>3||rim.skinRim!==['red','orange'].includes(kind))
+     throw Error('Incorrect skin or fabric rim '+kind+' '+rim.hue);
+ }
+ {
+   const rim=hex=>({role:'轮廓',linRgb:lampColor({hex}),hue:hexToLightMeta(hex).hue});
+   if(coversLampTint(rim('#FFC49C'),hexToLightMeta('#FFC466'))||
+      coversLampTint(rim('#FFAA00'),hexToLightMeta('#FFB600'))||
+      !coversLampTint(rim('#FF6844'),hexToLightMeta('#FF6A45')))
+     throw Error('Rim fit drifted or rejected a small correction');
+ }
  const portraitSample=new ImageData(96,80);
  for(let y=0;y<80;y++)for(let x=0;x<96;x++){
    const i=y*96+x,fg=x>=28&&x<=66;

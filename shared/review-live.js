@@ -12,7 +12,7 @@ const test=async light=>{
    const bar=$('deepReview')?.querySelector('[role=progressbar]');
    if(!bar)return;
    const value=Number(bar.getAttribute('aria-valuenow'));
-   const valid=bar.children.length===(light?7:5)&&bar.querySelectorAll('.done').length===value&&
+   const valid=bar.children.length===(light?11:9)&&bar.querySelectorAll('.done').length===value&&
      bar.children[value]?.classList.contains('active')&&bar.getBoundingClientRect().height>0;
    if(steps.at(-1)!==value)steps.push(valid?value:-1);
  });
@@ -79,7 +79,9 @@ const test=async light=>{
  }finally{v.close()}
 }
 // Isolate each emitter on the very surfaces measured by the review.
-const stage=await studio3d.openReview(58,96,false);
+// This rig assumes the standard 2.4 m backdrop. The default still life's
+// auto-fit moves it to 1.05 m, in front of the wash at z = -1.34 m.
+const stage=await studio3d.openReview(58,96,false,null,null,null);
 try{
  const plan=[
    {role:'主灯',angle:-42,height:16,ev:0,hex:'#FFECEF',modifier:'深口抛物线'},
@@ -227,7 +229,12 @@ if(!mutedPreview.has(original))throw Error('Mute');
 clickHead('rigMute');
 if(mutedPreview.has(original)||JSON.stringify(original)!==settings)throw Error('Mute changed source');
 clickHead('rigTurnMode');
-const selected=rigState.lights[rigState.selected],stand=JSON.stringify(selected);
+const selected=rigState.lights[rigState.selected];
+ // A floor-return seed starts pitched down. Reset means zero rotation,
+ // not restoration of the seed. Keep the stand and both edited distances.
+ const upright=structuredClone(selected);
+ for(const [axis] of headAxes)delete upright[axis];
+ const stand=JSON.stringify(upright);
 edit('key','headYaw',33);edit('key','headPitch',-19);
 clickHead('rigQuarter');
 if(selected.headRoll!==90)throw Error('Quarter turn');
@@ -239,7 +246,7 @@ closeRigFloat();await wait(150);
 if(+document.querySelector('[data-key="dist"]').value!==2.57||+document.querySelector('[data-key="aimY"]').value!==1.44)throw Error('Lost aim when docking');
 if(!document.querySelector('.head-dial')||+document.querySelector('[data-key="headRoll"]').value!==-48)throw Error('Lost roll on dock');
 clickHead('rigTurnReset');clickHead('rigMoveMode');
-if(JSON.stringify({...selected,dist:2.14,aimY:1.26})!==stand)throw Error('Reset disturbed stand');
+if(selected.dist!==2.57||selected.aimY!==1.44||JSON.stringify({...selected,dist:2.14,aimY:1.26})!==stand)throw Error('Reset disturbed stand');
 rigState.lights=beforeManual;syncToolsFromRig();panel(false);
 // Same starting rig, one run without calling a model and another with
 // inference. No mutation of lights, floor mode or model traffic in control.

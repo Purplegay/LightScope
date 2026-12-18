@@ -54,12 +54,12 @@ if(live){
  for(const test of [result.l,result.single,result.pair]){
    assert.ok(test.clean&&test.applied&&test.restored&&test.result,test.message);
    const {source,baseline,rounds,confidence}=test.result;
-   assert.equal(rounds.length,2);
-   assert.ok(rounds[1].kept<=rounds[0].kept&&rounds[0].kept<=baseline);
+   assert.equal(rounds.length,4);
+   assert.ok(rounds.every((r,i)=>r.kept<=(i?rounds[i-1].kept:baseline)));
    console.log(JSON.stringify({source,baseline,rounds,confidence,seconds:test.seconds}));
  }
- assert.deepEqual(result.l.steps,[0,1,2,3,4,5,6]);
- for(const t of [result.single,result.pair])assert.deepEqual(t.steps,[0,1,2,3,4]);
+ assert.deepEqual(result.l.steps,[0,1,2,3,4,5,6,7,8,9,10]);
+ for(const t of [result.single,result.pair])assert.deepEqual(t.steps,[0,1,2,3,4,5,6,7,8]);
  console.log('PASS lighting and color progress stages and completion');
  assert.match(result.l.result.source,/3D 影棚/);
  const {modelFit:branch}=result.l.result;
@@ -92,7 +92,7 @@ if(live){
  console.log('PASS folded cloth and wall, floor return, ten lamps, shared studio render and separate head, rim and backdrop lighting');
  console.log('PASS three head axes, shaped projection, dock and reset');
  assert.equal(result.single.result.confidence,'低');
- assert.equal(result.calls,6);
+ assert.equal(result.calls,12);
  assert.deepEqual(errors,[]);
  console.log('PASS live vision rounds, rendering, apply and undo');
  return;
@@ -771,7 +771,7 @@ console.log('PASS light reversal, colour-only preview, cropped lighting, referen
    const panel=$('deepReview');
    panel.querySelector('[data-review=deep]').click();
    await new Promise(r=>setTimeout(r,80));
-   return {rounds:r.rows,baseline:r.first.error,second:asks.length===2&&asks[1][0].includes('目标减渲染')&&asks[0][1]!==asks[1][1],
+   return {rounds:r.rows,baseline:r.first.error,second:asks.length===4&&asks.every(([prompt],i)=>prompt.includes('第'+(i+1)+'轮')&&prompt.includes('目标减渲染'))&&asks[0][1]!==asks[1][1],
     untouched:!Object.keys(initial.basic).length,missing:panel.innerText.includes('本机网页')&&!deepReview.applied(false)};
  })()`);
  assert.ok(review.second&&review.untouched&&review.missing,JSON.stringify(review));

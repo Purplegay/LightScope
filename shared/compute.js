@@ -427,6 +427,54 @@ function lightGeometry(l){
  return {...head,...(Number.isFinite(l.dist)?{dist:lightDistance(l,0)}:{}),
    ...(Number.isFinite(l.aimY)?{aimY:lightAim(l)}:{})};
 }
+// Refine an already detected rim. Direction is local to a limb: the
+// right edge of a leg can be on the left half of the frame.
+function skinRimColor(p,rect,seg,side,hue){
+ const [l,t,r,b]=rect||[0,0,p.w,p.h],w=r-l,h=b-t;
+ const [sl,st,sr,sb]=seg.rect,[bg,,skin]=seg.masks;
+ if(!skin)return null;
+ const index=(x,y)=>x<sl||x>=sr||y<st||y>=sb?-1:
+   Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl));
+ const step=Math.max(1,Math.floor(Math.max(w,h)/420));
+ const inner=side*Math.max(2,round(w*.025)),outer=side*Math.max(2,round(w*.04));
+ const rows=[],diff=(a,b)=>Math.abs((a-b+540)%360-180);
+ for(let y=t+round(h*.09);y<t+h*.86;y+=step){
+   let best=null;
+   for(let x=l+Math.abs(outer);x<r-Math.abs(outer);x+=step){
+     const j=index(x,y);
+     // Segmentation often weakens on the saturated strip. Require a
+     // continuous transition back to skin, and exclude background pixels.
+     if(j<0||skin[j]<40||bg[j]>135||seg.masks[4]?.[j]>100)continue;
+     const k=(p.w*y+x)*4,R=p.d[k],G=p.d[k+1],B=p.d[k+2];
+     const hi=Math.max(R,G,B),sat=(hi-Math.min(R,G,B))/Math.max(1,hi);
+     if(hi<140||sat<.55||(best&&sat<=best.sat))continue;
+     const inside=index(x-inner,y),mid=index(x-side*round(Math.abs(inner)*.5),y),outside=index(x+outer,y);
+     if(inside<0||mid<0||outside<0||skin[inside]<115||skin[mid]<70||skin[outside]>95)continue;
+     const a=k-inner*4,c=p.d[a],d=p.d[a+1],e=p.d[a+2],peak=Math.max(c,d,e);
+     if(peak<95||sat<1-Math.min(c,d,e)/peak+.16)continue;
+     const rgb=[lin[R],lin[G],lin[B]],m=lightColorMeta(rgb);
+     if(diff(m.hue,hue)>26)continue;
+     best={x,sat,rgb,hue:m.hue};
+   }
+   if(best)rows.push(best);
+ }
+ const strong=rows.filter(q=>q.sat>=.70&&side*(q.x-l-w/2)>w*.06);
+ if(strong.length<Math.max(2,h/step*.005))return null;
+ const peak=strong.reduce((a,b)=>a.sat>b.sat?a:b);
+ const close=rows.filter(q=>diff(q.hue,peak.hue)<=9);
+ if(close.length<Math.max(3,h/step*.012)||strong.filter(q=>diff(q.hue,peak.hue)<=9).length<2)return null;
+ const weight=q=>q.sat**6,total=close.reduce((sum,q)=>sum+weight(q),0);
+ return [0,1,2].map(i=>close.reduce((sum,q)=>sum+weight(q)*q.rgb[i],0)/total);
+}
+// A small numerical gain must not push an observed rim into the next hue family.
+function coversLampTint(h,c){
+ const observed=lightColorMeta(h.linRgb);
+ const drift=Math.abs((c.hue-h.hue+540)%360-180);
+ if(!c.isRgb||c.sat<observed.sat*.8)return false;
+ if(h.skinReturn)return drift<=6&&c.label.split(' ')[0]===observed.label.split(' ')[0];
+ if(h.role!=='轮廓')return drift<=14;
+ return drift<=4&&c.label.split(' ')[0]===observed.label.split(' ')[0];
+}
 function rimEvidence(p,rect,seg){
  if(!seg?.masks?.[0])return [];
  // A skin-toned still life can be labelled as skin. Require independent
@@ -468,23 +516,56 @@ function rimEvidence(p,rect,seg){
  const hits=[];
  for(const [i,q] of bins.entries()){
    const other=bins[(i+12)%24];
-   if(q.rows.size<2||q.n<Math.max(6,h/step*.035)||q.wall<10||q.wall<1.5*other.wall||q.n<=other.n*1.2)continue;
+   if(q.rows.size<2||q.n<Math.max(6,h/step*.035)||q.wall<10||q.wall<1.5*other.wall)continue;
    const rgb=q.rgb.map(v=>v/q.n),m=lightColorMeta(rgb);
    if(!m.isRgb)continue;
    const side=i<12?-1:1;
-   hits.push({role:'轮廓',angle:side*106,height:24,energy:.65*Math.hypot(...rgb),linRgb:rgb,hue:m.hue,local:true,
-     edgeContrast:q.contrast/q.n,support:q.n,priority:(q.n-other.n)*Math.min(2,q.wall/(other.wall+1)),
-     note:(side>0?'右':'左')+'侧人物边缘连续出现'+m.label+'亮边，推测为轮廓光。'});
+   // Bright skin on the opposite side can outnumber a narrow coloured rim.
+   // Retain the contrast check unless the skin gradient corroborates it.
+   const tint=skinRimColor(p,rect,seg,side,m.hue);
+   if(!tint&&q.n<=other.n*1.2)continue;
+   const color=tint?lightColorMeta(tint):m;
+   hits.push({role:'轮廓',angle:side*106,height:24,energy:.65*Math.hypot(...rgb),linRgb:tint||rgb,hue:color.hue,skinRim:!!tint,local:true,
+     edgeContrast:q.contrast/q.n,support:q.n,priority:(tint?q.n:q.n-other.n)*Math.min(2,q.wall/(other.wall+1)),
+     note:(side>0?'右':'左')+(tint?'侧皮肤边缘相对内侧呈'+color.label+'染色，按轮廓光估计。':
+       '侧人物边缘连续出现'+m.label+'亮边，推测为轮廓光。')});
  }
  return hits.sort((a,b)=>b.priority-a.priority).filter((v,i,all)=>!all.slice(0,i).some(o=>o.angle===v.angle));
 }
+// A strong wash can cross both sides of a portrait without a visible
+// hotspot. Keep saturated samples separate from neighbouring hues until
+// after checking spatial support: an orange frame can outvote red spill.
+function sharedWash(bins,n){
+ let best=null;
+ for(let i=0;i<12;i++){
+   const pair=[bins[i],bins[i+12]];
+   const tiles=pair.map(q=>[...q.strong.values()].filter(t=>t.n>=Math.max(3,n*.0006)));
+   if(tiles.some(side=>side.length<3))continue;
+   const totals=tiles.map(side=>side.reduce((sum,t)=>sum+t.n,0));
+   if(Math.min(...totals)<n*.006)continue;
+   const peaks=tiles.map(side=>side.map(t=>t.peak/t.n));
+   const spread=peaks.map(a=>Math.max(...a)-Math.min(...a));
+   const means=tiles.map((side,j)=>side.reduce((sum,t)=>sum+t.peak,0)/totals[j]);
+   if(Math.max(...spread)<32||Math.max(...means)<155||Math.abs(means[0]-means[1])<22)continue;
+   const side=Number(means[1]>means[0]),strength=Math.min(...totals)*means[side];
+   if(best&&best.strength>=strength)continue;
+   const rgb=[0,1,2].map(k=>tiles[side].reduce((v,t)=>v+t.rgb[k],0)/totals[side]);
+   const meta=lightColorMeta(rgb);
+   best={role:'背景',angle:side?136:-136,height:22,linRgb:rgb,energy:Math.hypot(...rgb)*.9,
+     hue:meta.hue,strength,note:'两侧背景多处呈'+meta.label+'，明暗有变化，按较亮一侧估计洗墙光。'};
+ }
+ return best;
+}
 function sceneColorCues(p,boxRect,seg=null){
+ return backgroundEvidence(p,boxRect,seg).cues;
+}
+function backgroundEvidence(p,boxRect,seg){
  const [l,t,r,b]=boxRect||[0,0,p.w,p.h],w=r-l,h=b-t;
- if(w<24||h<24)return [];
+ if(w<24||h<24)return {cues:[],shared:null};
  const hasSeg=!!(seg?.masks?.[0]&&seg.w&&seg.h);
  const [sl,st,sr,sb]=hasSeg?seg.rect:[0,0,1,1];
  const step=Math.max(1,Math.floor(Math.max(w,h)/172));
- const bins=Array.from({length:24},()=>({bg:0,cloth:0,w:0,rgb:[0,0,0],y:0,tiles:new Map(),fabric:new Map()}));
+ const bins=Array.from({length:24},()=>({bg:0,cloth:0,w:0,rgb:[0,0,0],y:0,tiles:new Map(),fabric:new Map(),strong:new Map()}));
  let n=0;
  for(let y=t;y<b;y+=step)for(let x=l;x<r;x+=step){
    n++;
@@ -505,6 +586,12 @@ function sceneColorCues(p,boxRect,seg=null){
    if(!bg&&!cloth)continue;
    const hue=(60*(hi===R?(G-B)/d:hi===G?2+(B-R)/d:4+(R-G)/d)+360)%360;
    const tile=Math.floor(u*10)+10*Math.floor(v*10);
+   if(bg&&d>=hi*.70&&hi>=90){
+     const group=bins[side*12+round(hue/30)%12].strong;
+     let t=group.get(tile);
+     if(!t){t={n:0,peak:0,rgb:[0,0,0]};group.set(tile,t)}
+     t.n++;t.peak+=hi;t.rgb[0]+=lin[R];t.rgb[1]+=lin[G];t.rgb[2]+=lin[B];
+   }
    for(const j of [Math.floor(hue/30),Math.floor(hue/30)+1]){
      const a=1-Math.abs(j*30-hue)/30;
      if(a<.08)continue;
@@ -549,7 +636,7 @@ function sceneColorCues(p,boxRect,seg=null){
    if(kept.some(x=>Math.abs((x.hue-c.hue+540)%360-180)<(x.angle*c.angle>0?56:30)))continue;
    kept.push(c);
  }
- return kept;
+ return {cues:kept,shared:sharedWash(bins,n)};
 }
 // A hue is a candidate, not proof of another emitter. Use the same
 // decision for the planar, depth and numerical passes.
@@ -568,9 +655,124 @@ function reliableLightMask(seg){
  }
  return person>=n*.02&&(head>=n*.003||garment>=n*.12);
 }
+// Local diffuse approximation in linear RGB. Inner skin supplies the
+// albedo under the key. Divide it out before fitting edge / inner =
+// a + b * wall radiance, with non-negative direct and returned light.
+// Neither absolute wall reflectance nor source power is identifiable.
+function skinReturnFit(ratio,wall){
+ const mean=v=>(v[0]+v[1]+v[2])/3,dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+ const mu=mean(ratio),m=mean(wall),x=wall.map(v=>v-m);
+ const variance=dot(x,x);
+ if(variance<1e-7)return {gain:0,share:0};
+ let b=Math.max(0,dot(ratio,x)/variance),a=mu-b*m;
+ if(a<0){a=0;b=dot(ratio,wall)/dot(wall,wall)}
+ const base=ratio.map(v=>v-mu),diff=ratio.map((v,i)=>v-a-b*wall[i]);
+ return {gain:clamp(1-dot(diff,diff)/Math.max(1e-8,dot(base,base))),share:b*m/Math.max(mu,1e-6)};
+}
+function skinReturns(p,rect,seg){
+ const [bg,,skin,,cloth,other]=seg?.masks||[];
+ if(!skin||!bg||!reliableLightMask(seg))return [];
+ const [l,t,r,b]=rect||[0,0,p.w,p.h],w=r-l,h=b-t;
+ const [sl,st,sr,sb]=seg.rect;
+ const index=(x,y)=>x<l||x>=r||y<t||y>=b||x<sl||x>=sr||y<st||y>=sb?-1:
+   Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl));
+ const onSkin=i=>i>=0&&skin[i]>=155&&bg[i]<65&&!(cloth?.[i]>65||other?.[i]>65);
+ const onWall=i=>i>=0&&bg[i]>=160&&!(cloth?.[i]>65);
+ const rgb=(x,y)=>{const j=(p.w*y+x)*4;return [lin[p.d[j]],lin[p.d[j+1]],lin[p.d[j+2]]]};
+ const step=Math.max(1,Math.floor(Math.max(w,h)/320)),hits=[];
+ const ratio=(a,b)=>a.map((v,i)=>v/b[i]);
+ const chroma=v=>1-Math.min(...v)/Math.max(.001,...v);
+ for(const [dx,dy] of [[0,1],[-1,0],[1,0]]){
+   const size=dx?w:h,depth=Math.max(5,round(size*.055)),near=Math.max(2,round(depth*.36));
+   const strips=[];
+   for(let y=t+round(.18*h);y<b;y+=step)for(let x=l;x<r;x+=step){
+     if(!onSkin(index(x,y))||onSkin(index(x+dx*step,y+dy*step)))continue;
+     const at=n=>index(x+dx*n,y+dy*n),read=n=>rgb(x+dx*n,y+dy*n);
+     if(!onSkin(at(-near))||!onSkin(at(-depth)))continue;
+     const outside=[near,round(depth*.65),depth].find(n=>onWall(at(n)));
+     if(!outside)continue;
+     const inner=read(-depth),edge=read(0),wall=read(outside);
+     if(Math.min(...inner)<.045||Math.max(...inner)>.999||Math.max(...edge)<.13||
+       Math.max(...wall)<.09||chroma(wall)<.48)continue;
+     const cast=ratio(edge,inner),mid=ratio(read(-near),inner);
+     const change=chroma(cast);
+     if(change<.46||chroma(mid)<.10||chroma(mid)>change-.045)continue;
+     const fit=skinReturnFit(cast,wall),transition=skinReturnFit(mid,wall);
+     if(fit.gain<.90||fit.share<.23||transition.gain<.7||transition.share>=fit.share-.035)continue;
+     strips.push({pos:dx?y:x,cross:dx?x:y,wall,cast});
+   }
+   // Consecutive scan lines, never isolated jewellery or one anti-aliased pixel.
+   strips.sort((a,b)=>a.pos-b.pos);
+   let run=[];
+   function finish(){
+     if(run.length<Math.max(4,(dx?h:w)*.028/step))return;
+     const avg=name=>[0,1,2].map(k=>run.reduce((s,v)=>s+v[name][k],0)/run.length);
+     const wall=avg('wall'),cast=avg('cast'),fit=skinReturnFit(cast,wall);
+     if(fit.gain<.90)return;
+     hits.push({wall,cast,axis:dx?'侧缘':'下缘',side:dx||Math.sign(run[Math.floor(run.length/2)].pos-l-w*.5),
+       count:run.length,gain:fit.gain});
+   }
+   for(const s of strips){
+     const prev=run[run.length-1];
+     if(prev&&(s.pos-prev.pos>2*step||Math.abs(s.cross-prev.cross)>4*step||colorAngleDeg(prev.wall,s.wall)>12)){
+       finish();run=[];
+     }
+     if(!run.length||run[run.length-1].pos!==s.pos)run.push(s);
+   }
+   finish();
+ }
+ return hits.sort((a,b)=>b.count-a.count);
+}
+function matchSkinReturn(h,returns){
+ const match=returns.find(q=>q.side*h.angle>0&&
+   Math.abs((lightColorMeta(q.wall).hue-h.hue+540)%360-180)<=15&&skinReturnFit(q.cast,h.linRgb).gain>=.88);
+ if(!match)return h;
+ return {...h,skinReturn:match,note:h.note+'皮肤'+match.axis+'的连续染色与邻近背景反射相符，已与内侧肤色对照。'};
+}
+// An edge cast alone can also come from a rim or painted surface.
+// Require a broad, changing wall intensity outside the skin samples.
+function returnedWash(side,samples,returns){
+ const angle=side?136:-136;
+ for(const q of returns){
+   if(q.side*angle<=0)continue;
+   const hue=lightColorMeta(q.wall).hue;
+   const field=samples.filter(c=>{
+     if(c.peak<65||Math.min(...c.rgb)>c.peak*.65)return false;
+     const m=lightColorMeta(c.rgb.map(v=>lin[v]));
+     return Math.abs((m.hue-hue+540)%360-180)<13;
+   });
+   if(field.length<Math.max(35,samples.length*.15))continue;
+   const tiles=new Map();
+   for(const c of field){
+     const key=Math.floor((side?c.i:55-c.i)/6)+10*Math.floor(c.j/6);
+     const group=tiles.get(key)||[];
+     group.push(c);tiles.set(key,group);
+   }
+   const broad=[...tiles.values()].filter(a=>a.length>=10);
+   if(broad.length<5||new Set(broad.map(a=>Math.floor(a[0].j/6))).size<3)continue;
+   const levels=broad.map(a=>a.reduce((s,c)=>s+c.peak,0)/a.length).sort((a,b)=>a-b);
+   const lo=levels[Math.floor(levels.length*.12)],hi=levels[Math.floor(levels.length*.88)];
+   if(hi<145||hi-lo<30||!levels.some(v=>v>lo+9&&v<hi-9))continue;
+   const lit=field.filter(c=>c.peak>=hi);
+   const rgb=[0,1,2].map(i=>lit.reduce((s,c)=>s+lin[c.rgb[i]],0)/lit.length);
+   const m=lightColorMeta(rgb);
+   const h=matchSkinReturn({role:'背景',angle,height:22,linRgb:rgb,hue:m.hue,energy:.9*Math.hypot(...rgb),
+     note:(side?'右':'左')+'侧背景大范围呈'+m.label+'，明暗有变化，推测为洗墙光。'},[q]);
+   if(h.skinReturn)return h;
+ }
+ return null;
+}
+// Bound the extra cost in the existing image-error units. Do not
+// reward a wash whose colour fits less well than neutral shading.
+function skinReturnLoss(evidence,radiance){
+ const fit=skinReturnFit(evidence.cast,radiance);
+ return 4*Math.max(0,evidence.gain-fit.gain);
+}
 function studyBackdrop(p,rect,seg=null,grid=null){
- const cues=sceneColorCues(p,rect,seg);
- if(!cues.length)return null;
+ const {cues,shared}=backgroundEvidence(p,rect,seg);
+ if(!cues.length&&!shared)return null;
+ const returns=skinReturns(p,rect,seg);
+ if(shared)return {lights:[matchSkinReturn(shared,returns)],wall:[null,null],ambient:[]};
  const [l,t,r,b]=rect||[0,0,p.w,p.h],w=r-l,h=b-t;
  const semantic=seg?.masks?.[0],W=56,H=48;
  const cells=new Array(W*H),sides=[[],[]];
@@ -589,6 +791,26 @@ function studyBackdrop(p,rect,seg=null,grid=null){
    if(peak<16)continue;
    const cell={i,j,rgb,peak};
    cells[j*W+i]=cell;sides[Number(u>.5)].push(cell);
+ }
+ // Split paint has two colours too. Require a bright, continuous range
+ // of intermediate hues on both sides before interpreting a split as light.
+ const pair=[-1,1].map(sign=>cues.find(c=>c.local&&c.angle*sign>0));
+ if(pair.every(c=>c&&Math.max(...c.linRgb)>.48)){
+   const distance=(a,b)=>Math.abs((a-b+540)%360-180);
+   const span=distance(pair[0].hue,pair[1].hue);
+   if(span>=38&&span<=120&&sides.every(samples=>{
+     let middle=0,matching=0;
+     for(const c of samples){
+       if(c.peak<150)continue;
+       const m=lightColorMeta(c.rgb.map(v=>lin[v]));
+       if(m.sat<.18)continue;
+       const a=distance(m.hue,pair[0].hue),b=distance(m.hue,pair[1].hue);
+       if(a+b>span+4)continue;
+       if(Math.min(a,b)>span*.2)middle++;
+       matching++;
+     }
+     return middle>=Math.max(8,samples.length*.07)&&matching>=samples.length*.3;
+   }))return {lights:pair.map(c=>matchSkinReturn({...c,note:(c.angle<0?"左":"右")+"侧背景呈"+lightColorMeta(c.linRgb).label+"，两侧有连续色相过渡，推测为渐变洗墙光。"},returns)),wall:[null,null],ambient:[]};
  }
  const ambient=[],lights=[],wall=[null,null];
  for(const [side,samples] of sides.entries()){
@@ -619,8 +841,11 @@ function studyBackdrop(p,rect,seg=null,grid=null){
      const ordered=samples.filter(c=>rise(c)>30&&c.peak>=65&&
        colorAngleDeg(c.rgb.map(n=>lin[n]),rgb)>16).sort((a,b)=>rise(b)-rise(a));
      if(ordered.length<6)continue;
-     let hits=0;
+     let hits=0,peak=null;
      for(const center of ordered.slice(0,24)){
+       // A near-white highlight minus coloured paint creates the
+       // complementary hue. Only use peaks with measurable chroma.
+       if(center.peak-Math.min(...center.rgb)<center.peak*.14)continue;
        for(const radius of [5,10,16]){
          let rays=0,opposed=false;
          for(const [dx,dy] of [[1,0],[0,1],[1,1],[1,-1]]){
@@ -639,19 +864,28 @@ function studyBackdrop(p,rect,seg=null,grid=null){
            }
            if(pair===2)opposed=true;
          }
-         if(opposed&&rays>=4){hits++;break}
+         if(opposed&&rays>=4){hits++;peak??=center;break}
        }
        if(hits>=3)break;
      }
      if(hits<3)continue;
-     const delta=ordered[0].rgb.map((n,k)=>Math.max(0,lin[n]-rgb[k]));
+     const delta=peak.rgb.map((n,k)=>Math.max(0,lin[n]-rgb[k]));
      const m=lightColorMeta(delta),energy=Math.hypot(...delta);
      if(!m.isRgb||spot&&spot.energy>=energy)continue;
      spot={angle,height:25,role:'背景',linRgb:delta,energy,hue:m.hue,
        note:label+'侧有渐变亮斑，已扣除估计墙色，推测为独立背景灯。'};
    }
-   if(spot)lights.push(spot);
-   else if(!broad&&possible)ambient.push(possible);
+   if(spot)lights.push(matchSkinReturn(spot,returns));
+   else{
+     const wash=returnedWash(side,samples,returns);
+     if(wash){
+       lights.push(wash);
+       // Avoid applying the same estimated wash as a second wall tint.
+       if(wall[side]&&colorAngleDeg(wall[side],wash.linRgb)<14)wall[side]=null;
+       for(let i=ambient.length-1;i>=0;i--)
+         if(ambient[i].angle*angle>0&&colorAngleDeg(ambient[i].linRgb,wash.linRgb)<14)ambient.splice(i,1);
+     }else if(!broad&&possible)ambient.push(possible);
+   }
  }
  return {ambient,lights,wall};
 }
@@ -719,7 +953,8 @@ function detectSceneExtraLights(p,boxRect,seg=null,study=studyBackdrop(p,boxRect
  extras.push(...rimEvidence(p,boxRect,seg),...(study?.lights||[]));
  return extras;
 }
-function estimateSceneLighting(p,boxRect,maxLights=0,study=studyBackdrop(p,boxRect),seg=null){
+function estimateSceneLighting(p,boxRect,maxLights=0,study=undefined,seg=null){
+ if(study===undefined)study=studyBackdrop(p,boxRect,seg);
  const [l,t,r,b]=boxRect||[0,0,p.w,p.h];
  const rw=r-l,rh=b-t;if(rw<16||rh<16)return null;
  const segActive=study&&seg?.masks?.[0]?.some(v=>v<128);

@@ -53,7 +53,7 @@
      ask:async text=>{prompts.push(text);return JSON.stringify(prompts.length===1?proposed:{...proposed,tone:[0,0,0,0,0],blue:[0,0,0,0]})},
      signal:new AbortController().signal});
    const [first,next]=result.rows;
-   if(first.probes<3||next.probes||next.accepted||!prompts[1].includes('上一轮保留')||
+   if(result.rows.length!==4||prompts.length!==4||result.rows.some((r,i)=>i&&r.kept>result.rows[i-1].kept)||first.probes<3||next.probes||next.accepted||!prompts[1].includes('上一轮保留')||
      result.best.error>result.first.error||result.best.midGap>result.first.midGap||
      first.accepted!==(first.kept<first.previous))throw Error('Model curve isolation, feedback or attribution');
    if(colorReview.preserves({globalError:1,midGap:4},{palette:true,globalError:2,midGap:2}))
