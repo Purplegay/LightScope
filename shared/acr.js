@@ -247,6 +247,11 @@ function renderAcr(input,plan,group,probe){
  if(plan.palette&&has('curve'))colorTransfer.recover(input,out,curves.RGB);
  return plan.paper?colorTransfer.restorePaper(input,out,printFrame(input)):out;
 }
+// Apply the same reference-dependent skin protection in both ACR preview surfaces.
+function renderAcrPreview(input,plan,source,area,probe){
+ const out=renderAcr(input,plan,'all',probe);
+ return source?colorTransfer.protect(source,input,out,area):out;
+}
 function previewStats(img){
  const p=prepare(img),bounds=colorTransfer.area(photo.image,box,currentStudy()?.crop)?.map((v,i)=>Math[i<2?'floor':'ceil'](v*(i%2?p.h/photo.h:p.w/photo.w)));
  const a=analyze(p,bounds);

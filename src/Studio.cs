@@ -25,13 +25,13 @@ partial class Shell
     }
     void StudioPanel(){
         var recipe=CurrentRecipe();
-        Heading("Photoshop   /   局部复现");
+        Heading("Photoshop   /   局部调整");
         var actions=new StackPanel{Orientation=Orientation.Horizontal};
         actions.Children.Add(ActionButton("导出 PS 包",SaveRecipe,true));
         actions.Children.Add(ActionButton("清除选区",()=>{study=Study.Create(photo,Int32Rect.Empty);ChangeTab(4);DrawMarks();}));
         actions.Children.Add(ActionButton("看成片",()=>{view=0;ShowView();ShowPanel();}));
         Add(actions);
-        Note("Shift 拖框圈住主体，松开后再从亮面划到暗面。曲线页为全图分析，此页按框内重新估计。");
+        Note("Shift 拖框圈住主体，松开后再从亮面划到暗面。「调色曲线」分析全图，此页按框内重新估计。");
         Row(study.Local==photo?"整张照片":"手选区域",$"{study.Area.Width} × {study.Area.Height} px");
         Row("亮度 P10 / P50 / P90",string.Join("  /  ",new[]{.1,.5,.9}.Select(study.Local.Quantile)));
         Note(recipe.Advice());
@@ -47,7 +47,7 @@ partial class Shell
         }
         Add(grid);
         if(residual!=null)Note(residual.Summary);
-        else Note("在曲线页选择已对齐的原片后，此处增加提亮和压暗残差蒙版。");
+        else Note("在「调色曲线」中选择已对齐的原片后，此处增加提亮和压暗残差蒙版。");
         Rule();
         Heading("曲线候选   /   误差越小越接近");
         foreach(var m in study.Ranked.Take(2)) Row(m.Name,$"{m.Error:F1}");

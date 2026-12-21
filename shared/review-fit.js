@@ -70,7 +70,7 @@ const reviewFit=(()=>{
    if(light){
      if(!Array.isArray(obj.lights)||!obj.lights.length)throw Error('模型没有返回灯阵');
      const plan=obj.lights.slice(0,10).map((l,i)=>{
-       const role=i===0?'主灯':roles.slice(1).includes(l.role)?l.role:'辅灯';
+       const role=i===0?(base[0]?.role==='轮廓'?'轮廓':'主灯'):roles.slice(1).includes(l.role)?l.role:'辅灯';
        const angle=round(bound(l.angle,-180,180)),height=round(bound(l.height,0,75));
        const original=base.filter(x=>x.role===role&&Math.abs(x.angle-angle)<=40)
          .sort((a,b)=>Math.abs(a.angle-angle)-Math.abs(b.angle-angle))[0];
@@ -145,7 +145,7 @@ const reviewFit=(()=>{
      }};
    }).filter(Boolean);
  }
- function tint(l,hex){
+ function recolor(l,hex){
    const meta=hexToLightMeta(hex);
    // Do not leave a stale linear RGB value overriding the edited hex in lampColor().
    const {linRgb,...base}=l;
@@ -167,7 +167,7 @@ const reviewFit=(()=>{
    return mask;
  }
  function preserves(next,base){return !(base.covered&~next.covered)&&!next.unsupportedWash&&portraitFit.preserves(next,base)&&colorReview.preserves(next,base)}
- async function editLights(best,step,evaluate,hints,pause,locked){
+ async function editLights(best,step,evaluate,hints,pause,locked,tint){
    function offer(plan){
      const trial=evaluate(plan);
      if(trial.error<best.error-0.025&&preserves(trial,best))best=trial;
@@ -293,7 +293,7 @@ const reviewFit=(()=>{
        const v=rgb.slice();
        v[k]=clamp(v[k]+step*sign,0,255);
        if(v[k]===rgb[k])continue;
-       const trial=evaluate([tint(key,hex(v))]);
+       const trial=evaluate([recolor(key,hex(v))]);
        if(trial.error<current.error-.001)current=trial;
      }
    }
@@ -313,7 +313,7 @@ const reviewFit=(()=>{
    }
    return current.error<best.error?current:best;
  }
- async function optimize(best,light,step,evaluate,hints,colors,signal,locked=false){
+ async function optimize(best,light,step,evaluate,hints,colors,signal,locked=false,tint=recolor){
    async function pause(){
      await new Promise(resolve=>setTimeout(resolve,0));
      signal.throwIfAborted();
@@ -330,7 +330,7 @@ const reviewFit=(()=>{
      }
    }
    if(light){
-     best=await editLights(best,step,evaluate,hints,pause,locked);
+     best=await editLights(best,step,evaluate,hints,pause,locked,tint);
      for(let i=0;i<best.plan.length;i++){
        await pause();
        for(const [k,d,a,b] of [['angle',12,-180,180],['height',8,0,75],['ev',.4,-5,2]])
@@ -509,8 +509,9 @@ const reviewFit=(()=>{
    const grid=current?depthLight?.grid(photo,rect):null;
    const projected=current&&rigState.sceneMode==='studio'&&rigState.floorSurface;
    const surface=projected||(grid?reviewSurface.estimate(grid,mask,sample,rect||[0,0,source.width,source.height]):null);
+   const people=current?portrait?.people?.():null,layout=people?portrait.layout():null;
    const stage=light&&typeof studio3d!=='undefined'&&studio3d?.available()?
-     await studio3d.openReview(small.width,small.height,rigState.sceneMode==='outdoor'):null;
+     await studio3d.openReview(small.width,small.height,rigState.sceneMode==='outdoor',null,undefined,undefined,layout):null;
    let view;
    try{
      if(!stage&&(!ask||prior))throw Error('当前无法建立 3D 复核机位，请检查桌面版的图形支持。');
@@ -526,16 +527,33 @@ const reviewFit=(()=>{
    const sharedReturn=choices?.prefer;
    const aligned=!!(projected&&view&&sharedReturn);
    const camera=aligned?view:stage;
-   const meter=current&&camera&&portrait?portraitFit.create({photo,rect,mask:portrait.segMasks(),
-     report:portrait.report(),reading:portrait.faceReading(),camera,aligned,w:small.width,h:small.height}):null;
-   const hints=sharedReturn?[]:observed;
+   const meter=current&&camera&&portrait?portraitFit.joint({photo,rect,mask:portrait.segMasks(),
+     report:portrait.report(),reading:portrait.faceReading(),camera,aligned,w:small.width,h:small.height},people):null;
+   const keyBearing=meter&&!sharedReturn&&rigState.sceneMode==='studio'&&!rigState.transferred?portrait.faceReading()?.bearing:null;
+   const singleFace=meter&&!portrait.report()?.manual&&!people&&!sharedReturn&&rigState.sceneMode==='studio'&&!rigState.transferred&&portrait.report()?.faces===1;
+   const rear=singleFace&&!rigState.targetCount&&!backdrop?.lights.length?
+     portraitRear.detect(photo,portrait.segMasks(),portrait.report(),initial[0],initial):null;
+   const bearing=rear?.broad?null:keyBearing;
+   const hints=sharedReturn?[]:rear?observed.filter(h=>h.role!=='背光'):observed;
+   // Don't fit skin or hair pigment by manufacturing a gel on a neutral rig.
+   const tint=(lamp,hex)=>{
+     const meta=hexToLightMeta(hex);
+     if(lamp.returnSide&&meta.sat>.12)return lamp;
+     if((rear?.clipped||rear?.pair)&&!hints.length&&meta.isRgb&&
+       (!lamp.isRgb||meta.sat>hexToLightMeta(lamp.hex).sat))return lamp;
+     return recolor(lamp,hex);
+   };
    const localErrors=choices?floorLight.localErrors(choices.regions,sample):null;
    const zones=stage?studioTargets(stage,hints):castTargets(sample,hints.filter(h=>Number.isFinite(h.hue)));
-   const renderer=light?(aligned?'3D 影棚 · 照片可见表面':stage?'3D 影棚 · 正面机位':'二维近似'):'';
-   const render=light?(camera?camera.render:migration.simulator(small,rect)):plan=>renderAcr(small,plan,'all');
+   const renderer=light?(aligned?'3D 影棚 · 照片可见表面':stage?layout?'3D 影棚 · 多人联合':'3D 影棚 · 正面机位':'二维近似'):'';
+   const grade=(img,plan)=>{
+     const out=renderAcr(img,plan,'all');
+     return ref?colorTransfer.protect(source,img,out,sourceRect):out;
+   };
+   const render=light?(camera?camera.render:migration.simulator(small,rect)):plan=>grade(small,plan);
    let reflect=rigState.floorEnabled!==false;
    const evaluate=(plan,on=reflect,proof=false)=>{
-     const image=proof&&proofInput?resize(renderAcr(proofInput,plan,'all'),null,96):stage?render(plan,on):render(plan);
+     const image=proof&&proofInput?resize(grade(proofInput,plan),null,96):stage?render(plan,on):render(plan);
      const measured=measure(image);
      const result=residual(goal,measured,light),globalError=result.error;
      for(const zone of zones){
@@ -565,7 +583,26 @@ const reviewFit=(()=>{
      }
      if(meter){
        result.portrait=meter.score(image);
-       result.error+=result.portrait.penalty;
+       result.error+=result.portrait.penalty+portraitBearing.penalty(bearing,plan,hints,!!rigState.targetCount);
+       if(singleFace){
+         result.error+=result.portrait.error+portraitRear.cost(rear,plan);
+         // A clipped background provides little information on where the
+         // key is. Don't let fitting the white pixels override face shading.
+         if(rear?.clipped){
+           const keyAngle=bearing?.angle??initial[0].angle;
+           const drift=Math.abs((plan[0].angle-keyAngle+540)%360-180);
+           result.error+=(bearing?3:1)*Math.max(0,drift-6);
+         }
+         if(bearing){
+           result.error+=bearing.quality*1.5*Math.max(0,Math.abs(plan[0].angle-bearing.angle)-3);
+           if(!rigState.targetCount)for(const lamp of plan.slice(1)){
+             if(lamp.role===rear?.role||hints.some(h=>h.role===lamp.role&&h.angle*lamp.angle>0))continue;
+             // A reflector can lift shadows without creating another
+             // bright silhouette. A new rear lamp needs edge or wall evidence.
+             result.error+=lightTarget(lamp)==='主体'?13:36;
+           }
+         }
+       }
      }
      if(colors){
        result.globalError=globalError;
@@ -607,7 +644,7 @@ const reviewFit=(()=>{
    let modelFit;
    if(stage){
      const pause=async()=>{await new Promise(r=>setTimeout(r,0));signal.throwIfAborted()};
-     const locked=!!rigState.targetCount;
+     const locked=!!rigState.targetCount||!!rear?.pair;
      let screen;
      if(prior){
        // Carry the final plan, floor setting and measured image into the first prompt.
@@ -622,6 +659,36 @@ const reviewFit=(()=>{
          const key=starting[0];
          const aim={...key,aimY:1.56,headPitch:0,headYaw:0};
          seeds.push({name:'人像优先',plan:[aim,...starting.slice(1)],on:reflect});
+         if(rear){
+           // Compare the same high-key rig with and without diffuse room
+           // return. Clipping alone does not establish a white studio.
+           if(rear.clipped&&Math.abs(key.angle)>=12&&starting.length===2&&starting[1].role==='背景'){
+             const wash={...starting[1],returnSide:-Math.sign(key.angle),
+               note:'白背景过曝，试用居中洗墙与暗侧漫反射补光。灯位和反射方向为估计值。'};
+             seeds.push({name:'高调白墙 · 漫反射',plan:[{...aim,height:24},wash],on:reflect});
+           }
+           if(rear.role==='背光'){
+             const pair=seeds.find(s=>s.plan.length===2&&s.plan[1].role==='辅灯');
+             const hair=starting.find(l=>l.role==='背光');
+             if(pair&&hair)seeds.push({name:'对侧补光与发灯',plan:[...pair.plan,hair],on:reflect});
+           }
+           // Compare beam spread and retain both rear edges.
+           for(const modifier of ['八角柔光箱','雷达罩']){
+             const {soft,spread}=modifierSpec(modifier);
+             const lamp={...aim,modifier,soft,spread,height:24};
+             seeds.push({name:'主灯光束 · '+modifier,plan:[lamp,...starting.slice(1)],on:reflect});
+           }
+         }
+         if(people){
+           const sh=portraitGroup.combine(people);
+           const lead=people.filter(p=>p.weight&&p.reading?.span).sort((a,b)=>b.weight-a.weight)[0];
+           if(lead&&sh?.lights.length){
+             const pose=layout[lead.id];
+             const directed={...aim,angle:sh.mainAngle,height:sh.mainHeight,aimY:pose.y,
+               headYaw:round(Math.atan2(pose.x,lightDistance(aim,0))*180/Math.PI)};
+             seeds.push({name:'多人受光方向',plan:[directed,...starting.slice(1)],on:reflect});
+           }
+         }
        }
        comparison=[];
        let origin='起始灯阵';
@@ -639,7 +706,7 @@ const reviewFit=(()=>{
        }
        reflect=best.reflect;
        for(const step of [1,.5]){
-         const next=await optimize(best,true,step,evaluate,hints,null,signal,locked);
+         const next=await optimize(best,true,step,evaluate,hints,null,signal,locked,tint);
          if(next.error<best.error-.001&&preserves(next,best))best=next;
        }
        for(const scale of [1,.5]){
@@ -665,11 +732,14 @@ const reviewFit=(()=>{
        }
        let detailFit;
        if(aligned&&best.reflect&&best.plan.length===1||!sharedReturn&&best.portrait?.parts.length>1){
-         const label=aligned?'衣摆与墙面回光':'五官受光';
+         const label=aligned?'衣摆与墙面回光':people?'多人五官受光':'五官受光';
          progress('联合校准'+label,null,0);
          const result=await lightingSearch.balance(best,evaluate,preserves,pause,aligned);
          detailFit={label,probes:result.probes,before:best.error,after:result.best.error};
          best=result.best;
+       }
+       if(singleFace&&best.portrait?.parts.length>=3){
+         best=await portraitRear.expose(best,evaluate,preserves,pause);
        }
        modelFit={origin,requested:false,automatic:best.error,accepted:0,detailFit};
      }
@@ -697,12 +767,31 @@ const reviewFit=(()=>{
          if(trial.winner&&trial.winner.error<measured.error)measured=trial.winner;
        }
        if(i>=4){
+         const mix=await lightingSearch.combine(previous,screen.picks,evaluate,tint,preserves,pause);
+         p.count+=mix.count;
+         if(mix.trial)p.trials.push(mix.trial);
+         if(mix.best.error<measured.error&&preserves(mix.best,best))measured=mix.best;
          const joint=await lightingSearch.coupled(previous,screen.picks,evaluate,preserves,pause,i);
          p.count+=joint.count;
          if(joint.trial)p.trials.push(joint.trial);
          if(joint.best.error<measured.error&&preserves(joint.best,best))measured=joint.best;
        }
        if(measured.error<best.error-.001&&preserves(measured,best))best=measured;
+       // The previous probes are stale after a model move. Re-meter the
+       // actual winner at two scales before the final geometry refinement.
+       if(i===count-1){
+         for(const scale of [.6,.3]){
+           const anchor=best;
+           const local=await lightingSearch.probe(anchor,evaluate,tint,preserves,pause,scale);
+           const mix=await lightingSearch.combine(anchor,local.picks,evaluate,tint,preserves,pause);
+           p.count+=local.count+mix.count;
+           const next=mix.best.error<local.best.error?mix.best:local.best;
+           if(!(next.error<anchor.error-.001)||!preserves(next,anchor)||!preserves(next,previous))continue;
+           best=next;
+           const lamps=next===mix.best?mix.trial.lamps:[best.plan.findIndex((l,j)=>l!==anchor.plan[j])+1];
+           p.trials.push({lamp:lamps[0],lamps,name:'末轮复测',independent:true,error:best.error});
+         }
+       }
        const guided=accepted&&best===p.winner;
        if(guided)modelFit.accepted++;
        rows.push({subject:p.subject,rejected:!guided&&p.rejected,changes:lampChanges(previous.plan,best.plan),
@@ -765,7 +854,8 @@ const reviewFit=(()=>{
      const regional=view?reviewSurface.regions(surface,view,sample):null;
      const sameMode=stage=>stage&&({...stage,render:plan=>stage.render(plan,reflect)});
      const polish=(base,report)=>refineLighting({base,stage:sameMode(camera),evaluate,hints,signal,
-       progress:(text,data,step)=>report(text,data,step+(ask?count*2-4:0)),view:sameMode(view),measure:regional,tint});
+       progress:(text,data,step)=>report(text,data,step+(ask?count*2-4:0)),view:sameMode(view),measure:regional,tint,
+       faceGuard:singleFace&&!rigState.targetCount?preserves:null});
      tuning=await polish(best,progress);
      // Reuse the completed control, including its regional and aim refinement.
      const control=prior?.tuning??tuning;
@@ -776,7 +866,11 @@ const reviewFit=(()=>{
      modelFit.modelTuning=tuning.summary;
      modelFit.control=control.winner.error;
      modelFit.withModel=tuning.winner.error;
-     if(control.winner.error<=tuning.winner.error||!preserves(tuning.winner,control.winner))tuning=control;
+     // Keep the measured silhouette and landmark exposure when resuming
+     // a completed high-key or paired-rim fit with model suggestions.
+     const lostFace=(rear?.pair||rear?.clipped)&&tuning.winner.portrait.error>control.winner.portrait.error;
+     const lostPair=rear?.pair&&[-1,1].some(side=>!tuning.winner.plan.some(l=>l.role==='轮廓'&&l.angle*side>90));
+     if(lostFace||lostPair||control.winner.error<=tuning.winner.error||!preserves(tuning.winner,control.winner))tuning=control;
      modelFit.selected=tuning===control?'数值拟合':'模型引导';
      best=tuning.winner;
      modelFit.gain=modelFit.control-best.error;
@@ -788,11 +882,17 @@ const reviewFit=(()=>{
        result.mannequin={grid:residual(goal,measure(frame),true).error,regions:localErrors(frame)};
      }
    }
+   let reflection;
+   if(rear?.pair&&surface?.garment&&view&&!aligned){
+     reflection=await reviewSurface.receivers({surface,view,stage,best,target:sample,meter,signal,
+       grid:img=>residual(goal,measure(img),true).error});
+   }
    const improvement=first.error-best.error;
-   const limited=sharedReturn||single||colors?.missing.length>0||best.local?.some(q=>q.guard&&!q.retained)||goal.q[4]-goal.q[0]<32||goal.clip>.2||best.error>20||
+   const missingPeople=people?.filter(p=>p.weight&&!best.portrait?.faces?.some(f=>f.id===p.id));
+   const limited=missingPeople?.length||sharedReturn||single||colors?.missing.length>0||best.local?.some(q=>q.guard&&!q.retained)||goal.q[4]-goal.q[0]<32||goal.clip>.2||best.error>20||
      (light&&(Math.abs(goal.side)<6||typeof rigState!=='undefined'&&rigState.fit!=null&&rigState.fit<.3))||Math.min(target.width,target.height)<48;
    const confidence=limited?'低':best.error<=9&&improvement>=1?'较高':'中';
-   const proof=light?(sharedReturn?'地面渐亮，衣服与墙面色偏接近。无独立依据的每盏额外灯加 6 分，主灯色偏按角度计入。':'')+(stage?'按人台头肩、侧缘和幕布分区核对灯色。':'')+'右半区比左半区'+(goal.side<0?'暗':'亮')+Math.abs(round(goal.side))+' 级，按 4×4 网格比较亮度与色偏。'+hints.map(h=>h.note).join(''):
+   const proof=light?(missingPeople?.length?'人物 '+missingPeople.map(p=>p.id+1).join('、')+' 的有效测光点不足，未计入五官评分。':'')+(sharedReturn?'地面渐亮，衣服与墙面色偏接近。无独立依据的每盏额外灯加 6 分，主灯色偏按角度计入。':'')+(stage?'按人台头肩、侧缘和幕布分区核对灯色。':'')+'右半区比左半区'+(goal.side<0?'暗':'亮')+Math.abs(round(goal.side))+' 级，按 4×4 网格比较亮度与色偏。'+hints.map(h=>h.note).join(''):
      (ref&&(targetRect||sourceRect&&!rect)?'已排除图版白边。':'')+(best.plan.palette?'按参考图分段配色。':'')+'目标亮度 P5 / P50 / P95 为 '+[goal.q[0],goal.q[2],goal.q[4]].join(' / ')+
      '。局部按色相和亮度单独复核。'+(colors?.missing.length?'输入缺少可匹配样本：'+colors.missing.join('、')+'。':'');
    const explain=single?'单张成片缺少真实底片，可信度上限为低。':
@@ -801,7 +901,7 @@ const reviewFit=(()=>{
    const analysis=ask?(light?photographer.lighting(goal,best,{sharedReturn,limitWash,aligned}):
      photographer.color(goal,measure(best.image),best,single)):undefined;
    const midtones=proofInput?{goal:goal.q[2],before:measure(first.image).q[2],after:measure(best.image).q[2]}:null;
-   return {analysis,midtones,first,best,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
+   return {analysis,midtones,first,best,reflection,aligned,comparison,modelFit,rows,notes,surface,tuning,changes:light?lampChanges(first.plan,best.plan):undefined,confidence,proof,explain,single,target,input,improvement,renderer};
    }
  }
  return {rounds,run,neutral,resize,parse,measure,residual};

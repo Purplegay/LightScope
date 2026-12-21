@@ -232,6 +232,36 @@ const lightingSearch=(()=>{
    const pair=choices.find(([lamp,name])=>!used(past,lamp,name)&&!used(p.trials,lamp,name));
    return pair?{lamp:pair[0],search:[pair[1]]}:null;
  }
+ // Reuse the current render probes. Their individual gains need not add:
+ // test a joint move in the renderer and keep the incumbent on a tie.
+ async function combine(base,picks,evaluate,tint,preserves,pause){
+   const helpful=picks.filter(q=>q.error<base.error-.001).slice(0,6);
+   let best=base,trial=null,count=0;
+   if(helpful.length<2)return {best,trial,count};
+   const seen=new Set([JSON.stringify(base.plan)]);
+   for(const size of new Set([helpful.length,Math.min(3,helpful.length),2])){
+     await pause();
+     const moves=new Map();
+     for(const {i,delta} of helpful.slice(0,size)){
+       if(!moves.has(i))moves.set(i,{});
+       Object.assign(moves.get(i),delta);
+     }
+     for(const scale of [1,.5,2]){
+       let plan=base.plan;
+       for(const [i,delta] of moves)plan=move(plan,i,delta,scale,tint);
+       const key=JSON.stringify(plan);
+       if(seen.has(key))continue;
+       seen.add(key);
+       count++;
+       const candidate=evaluate(plan);
+       if(!(candidate.error<best.error-.001)||!preserves(candidate,base)||!preserves(candidate,best))continue;
+       best=candidate;
+       const lamps=Array.from(moves.keys(),i=>i+1).sort((a,b)=>a-b);
+       trial={lamp:lamps[0],lamps,name:'联合试灯',independent:true,error:best.error};
+     }
+   }
+   return {best,trial,count};
+ }
  function fraction(n,b){
    let r=0,f=1/b;
    while(n){r+=n%b*f;n=Math.floor(n/b);f/=b}
@@ -389,5 +419,42 @@ const lightingSearch=(()=>{
    }
    return {best,probes};
  }
- return {passes,coupled,families,fit,probe,balance,prompt,propose,alternative};
+ // Keep the coarse solution as a control. Probe sub-degree changes in
+ // the actual renderer, including pairs that compensate beam movement.
+ async function refineFaces(current,evaluate,accept,pause){
+   const start=current();
+   if(!start.portrait||start.portrait.parts.length<3)return null;
+   let probes=0;
+   const lamps=start.plan.map((l,i)=>({l,i})).filter(({l})=>!['背景','轮廓','背光'].includes(l.role)).slice(0,3);
+   const moves=[{angle:2},{height:2},{headPitch:2},{headYaw:2},{ev:.08},{dist:.04},
+     {angle:2,headYaw:-2},{height:2,headPitch:-2},{dist:.05,ev:.08},{headPitch:1,ev:.04},
+     {angle:2,ev:.04},{angle:2,ev:-.04},{height:2,ev:.04},{height:2,ev:-.04},
+     {angle:1,height:1},{angle:1,height:-1},{aimY:.05},{aimY:.05,ev:-.04}];
+   for(const scale of [1,.5,.25]){
+     for(const {i} of lamps){
+       await pause();
+       for(const delta of moves){
+         const base=current(),lamp=base.plan[i];
+         for(const sign of [-1,1]){
+           const next={...lamp};
+           for(const [key,step] of Object.entries(delta)){
+             const center=key==='dist'?lightDistance(lamp,i):key==='aimY'?lightAim(lamp):
+               key.startsWith('head')?headAngle(lamp,key):lamp[key];
+             const [lo,hi]=ranges[key];
+             const value=+clamp(center+step*sign*scale,lo,hi).toFixed(key.startsWith('head')?0:2);
+             if(value!==center)next[key]=value;
+           }
+           if(Object.keys(delta).every(k=>next[k]===lamp[k]))continue;
+           const plan=base.plan.slice();plan[i]=next;
+           const q=evaluate(plan),b=current();probes++;
+           if(q.error>=b.error-.001||q.portrait.error>b.portrait.error||q.unsupportedWash||
+             (b.covered&~q.covered)||q.portrait.worst>b.portrait.worst)continue;
+           accept(q);
+         }
+       }
+     }
+   }
+   return {probes,before:start.portrait.error,after:current().portrait.error};
+ }
+ return {passes,coupled,combine,families,fit,probe,balance,prompt,propose,alternative,refineFaces};
 })();

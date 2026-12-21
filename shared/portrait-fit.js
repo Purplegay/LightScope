@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Use a connected face-skin region, never the union of separate people's faces.
 const portraitFit=(()=>{
- function cluster(mask){
-   if(!mask?.masks?.[3])return null;
+ function clusters(mask){
+   if(!mask?.masks?.[3])return [];
    const {w,h,masks,rect:[l,t,r,b]}=mask,skin=masks[3],seen=new Uint8Array(w*h),q=new Int32Array(w*h);
-   let best=null;
+   const found=[];
    for(let j=0;j<skin.length;j++){
      if(seen[j]||skin[j]<180)continue;
      let n=0,x0=w,x1=0,y0=h,y1=0;
@@ -17,27 +17,28 @@ const portraitFit=(()=>{
        if(y)add(k-w);if(y+1<h)add(k+w);
      }
      const dx=x1-x0+1,dy=y1-y0+1;
-     if(n<24||n<dx*dy*.19||dx<6||dy<6||dx<.34*dy||dx>2*dy||n<=(best?.ids.length||0))continue;
-     best={ids:q.slice(0,n),x:l+(x0+x1+1)*.5*(r-l)/w,y:t+(y0+y1+1)*.5*(b-t)/h,
-       size:Math.max(dx*(r-l)/w,dy*(b-t)/h)};
+     if(n<24||n<dx*dy*.19||dx<6||dy<6||dx<.34*dy||dx>2*dy)continue;
+     found.push({ids:q.slice(0,n),x:l+(x0+x1+1)*.5*(r-l)/w,y:t+(y0+y1+1)*.5*(b-t)/h,
+       size:Math.max(dx*(r-l)/w,dy*(b-t)/h)});
    }
-   return best;
+   return found.sort((a,b)=>b.ids.length-a.ids.length);
  }
+ const cluster=mask=>clusters(mask)[0]||null;
  const mean=a=>a.reduce((s,v)=>s+v,0)/a.length;
  const sites={'额头':[.031,1.627,.11],'颧骨':[.054,1.535,.117],'鼻侧':[.018,1.551,.138],
    '下颌':[.033,1.475,.088],'鼻尖':[0,1.54,.163]};
- function create({photo,rect,mask,reading,report,camera,w,h,aligned}){
+ function create({photo,rect,mask,reading,report,camera,w,h,aligned,person}){
    if(!camera||!aligned&&!camera.projectFace)return null;
    const [l,t,r,b]=rect||[0,0,photo.w,photo.h];
    const inside=(x,y)=>x>=l&&x<r&&y>=t&&y<b;
    function pixel(x,y){
      const i=Math.floor(x),j=Math.floor(y),p=4*(j*w+i);
-     if(i>=0&&j>=0&&i<w&&j<h&&camera.foreground(p))return p;
+     if(i>=0&&j>=0&&i<w&&j<h&&camera.foreground(p,person))return p;
    }
    function project(name,sign,x,y){
      if(aligned)return pixel((x-l)*w/(r-l),(y-t)*h/(b-t));
      const [dx,dy,dz]=sites[name];
-     return pixel(...camera.projectFace(sign*dx,dy,dz));
+     return pixel(...camera.projectFace(sign*dx,dy,dz,person));
    }
    let label,rows=[];
    const landmarks=reading?.span&&report?.points?.every(p=>p&&inside(...p));
@@ -99,18 +100,33 @@ const portraitFit=(()=>{
  }
  // Do not trade an exposed portrait for a better wall or costume. Apply
  // the same protection to a dark face and an intentionally shaded nose.
+ function joint(options,people){
+   if(!people?.length)return create(options);
+   const meters=people.map(p=>({...p,meter:create({...options,reading:p.reading,report:p.report,person:p.id})})).filter(p=>p.meter);
+   const total=meters.reduce((s,p)=>s+p.weight,0);
+   if(!total)return null;
+   return {score(image){
+     const faces=meters.map(p=>({...p.meter.score(image),id:p.id,weight:p.weight/total}));
+     const active=faces.filter(p=>p.weight>0);
+     const avg=k=>active.reduce((s,p)=>s+p.weight*p[k],0);
+     const worst=Math.max(...active.map(p=>p.error));
+     const parts=active.flatMap(p=>p.parts.map(q=>({...q,name:'人物 '+(p.id+1)+' · '+q.name})));
+     return {faces,parts,worst,label:'联合拟合 '+active.length+' / '+people.length+' 人',target:avg('target'),
+       rendered:avg('rendered'),gap:avg('gap'),error:avg('error'),penalty:avg('penalty')+.14*worst};
+   }};
+ }
  function preserves(next,base){
    const a=next.portrait,b=base.portrait;
    if(!b)return true;
+   if(b.faces)return b.faces.every(p=>!p.weight||preserves({portrait:a?.faces?.find(q=>q.id===p.id)},{portrait:p}));
    if(!a||a.gap>Math.max(22,b.gap)||a.error>Math.max(32,b.error))return false;
    return a.parts.every(({target,rendered},i)=>
      Math.abs(target-rendered)<=Math.max(58,Math.abs(target-b.parts[i].rendered)));
  }
  function supportsSmall(result,points,span,manual){
    if(manual||span<16||!result?.faces?.length)return false;
-   const face=cluster(result);
-   if(!face||span<.28*face.size||span>.82*face.size)return false;
-   return points.every(([x,y])=>Math.hypot(x-face.x,y-face.y)<.62*face.size);
+   return clusters(result).some(face=>span>=.28*face.size&&span<=.82*face.size&&
+     points.every(([x,y])=>Math.hypot(x-face.x,y-face.y)<.62*face.size));
  }
- return {cluster,create,preserves,supportsSmall};
+ return {cluster,clusters,joint,create,preserves,supportsSmall};
 })();

@@ -14,10 +14,10 @@ static class LayerScript
         alert("请先打开对应的 RGB 底片。"); return;
     }
     var original=app.activeDocument;
-    var copy=original.duplicate("LightScope - 迁移副本");
+    var copy=original.duplicate("光谱暗房 - 调色副本");
     app.activeDocument=copy;
     var group=copy.layerSets.add();
-    group.name="LightScope 调色";
+    group.name="光谱暗房 调色";
     group.blendMode=BlendMode.PASSTHROUGH;
     function makeLayer(type, settings, name) {
         var make=new ActionDescriptor(), ref=new ActionReference(), inside=new ActionDescriptor();

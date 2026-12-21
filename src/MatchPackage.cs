@@ -23,7 +23,7 @@ static class MatchPackage
     public static string Guide(StyleRender image,References refs,Transfer t){
         var p=image.Source.Full;var k=t.Knobs;
         var text=new StringBuilder();
-        text.AppendLine($"LightScope 1.7   本地风格迁移\n底片   {p.Name}    {p.Info}    处理尺寸 {p.W} × {p.H}\n{image.Source.Info}");
+        text.AppendLine($"光谱暗房 1.7   本地参考调色\n底片   {p.Name}    {p.Info}    处理尺寸 {p.W} × {p.H}\n{image.Source.Info}");
         if(p.Info.StartsWith("VisionLOG RGB"))text.AppendLine("此包只含还原之后的风格层。打开已还原底片 Base.png 或在 ACR 已应用还原曲线的等构图照片，再执行 PS 操作。不要对原灰片直接套用。");
         text.AppendLine($"影调 {k.Tone}%   偏色 {k.Color}%   饱和度匹配 {k.Saturation}%   高光折点 {k.Knee}%   暗橙亮蓝 {k.Split}%   暖肤保护 {k.Protect}%   {(k.Local?"选区内应用":"整张应用")}");
         text.AppendLine("参考图只影响统计。曲线描述对这张底片的调整，无法证明作者用过这些步骤。");
@@ -41,7 +41,7 @@ static class MatchPackage
         text.AppendLine("冷暖分离   新建曲线，试蓝通道 96→96、164→175、225→225，用黑蒙版在明暗交界轻刷。若底片已有偏蓝边缘，可用 mask-2 限定。另建蓝通道 64→55、128→128 曲线挂 mask-3，加深现有暗橙，不动中性黑。");
         text.AppendLine("形体反差   在明度模式下试 75→70、180→185，挂 mask-4 从 10% 开始。若皮肤过硬，用 mask-5 选区在该蒙版上涂黑减弱，注意排除背景。");
         text.AppendLine("渐变映射   取下方有数据的暗、中、亮三至五档，按百分比放置色标。先试颜色模式 10%，保留底片原有明暗。");
-        text.AppendLine("\n本次迁移曲线   "+t.Slopes());
+        text.AppendLine("\n本次调色曲线   "+t.Slopes());
         text.AppendLine("复合  "+Positions(t.Master));
         for(int i=0;i<3;i++)text.AppendLine("RGB"[i]+"     "+Positions(t.RGB[i]));
         text.AppendLine("下方每段为输入范围、复合斜率、红绿蓝斜率。大于 1 增强该段反差。");

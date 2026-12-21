@@ -179,7 +179,7 @@ partial class Shell:Window
             if(new[]{sourcePath,inputPath}.Any(x=>string.Equals(target,x,StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("请勿覆盖照片。");
             if(dialog.FilterIndex==2){
-                Status.Text="LightScope    ·    成片相对亮度分析    ·    sRGB";
+                Status.Text="光谱暗房    ·    成片相对亮度分析    ·    sRGB";
                 Layout.UpdateLayout();
                 ExportPanel(target);
             }

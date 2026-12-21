@@ -28,3 +28,10 @@
 #portraitTint>label{display:grid;grid-template-columns:1fr auto;font-size:13px}
 #portraitTint output{color:var(--accent);font-family:var(--mono)}
 #portraitTint input[type=range]{grid-column:1/-1}
+.groupFit{display:grid;gap:8px;margin:10px 0 14px}
+.groupFit .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.groupFit section{padding:8px 10px;background:#151b24;border-radius:9px}
+.groupFit small{font-variant-numeric:tabular-nums}
+.personSlider{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) 42px;gap:8px;font-size:12px;margin-top:8px}
+.personSlider input{min-width:0;width:100%}
+.personSlider output{text-align:right;color:var(--accent);font-variant-numeric:tabular-nums}

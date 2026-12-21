@@ -1,4 +1,153 @@
 (async()=>{
+ // An achromatic wall gradient and a thin shadow-side rim must remain
+ // distinguishable after mirroring. Neither can be inferred from a flat wall.
+ {
+   const w=180,h=220,mask={w,h,rect:[0,0,w,h],masks:[new Uint8Array(w*h)]};
+   const report={faces:1,points:[[65,80],[115,80]]};
+   function scene(kind,side){
+     const k=new Uint8Array(w*h),d=new Uint8ClampedArray(4*w*h);
+     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+       const i=y*w+x,dx=x-w/2,wall=Math.abs(dx)>42;
+       mask.masks[0][i]=wall?255:0;
+       let grey=wall?48:85;
+       if(wall&&kind==='halo')grey+=Math.round(Math.max(0,y-65)*(.65+(side*dx>0 ? .26 : 0))*(1.35-Math.abs(dx)/w));
+       if(wall&&kind==='white')grey=252;
+       if(kind==='edge'&&dx===side*42)grey=220;
+       k[i]=grey;d.fill(grey,4*i,4*i+3);
+     }
+     return {k,d,w,h};
+   }
+   for(const side of [-1,1]){
+     const key={role:'主灯',angle:-45*side,ev:0,height:28},detect=kind=>portraitRear.detect(scene(kind,side),mask,report,key,[key,{role:'背光'}]);
+     const rim=detect('edge'),wall=detect('halo'),white=detect('white');
+     if(portraitRear.detect(scene('white',side),mask,report,key,[key]))throw Error('White wall alone became a lamp');
+     if(detect('flat')||rim?.role!=='轮廓'||wall?.role!=='背景'||white?.role!=='背景'||
+       rim.angle*side<150||wall.angle*side<150)throw Error('Incorrect neutral rear source');
+     if(portraitRear.detect(scene('halo',side),mask,{...report,faces:2},key))throw Error('Group treated as one head');
+     const rig={lights:[key,{role:'轮廓',isRgb:true,hex:'#ff0020'}]};
+     portraitRear.apply(rig,wall);
+     if(rig.lights[1].role!=='轮廓'||portraitRear.cost(white,[key,{...white,angle:-179}])!==0)
+       throw Error('Gel lost or rear angle wrapping failed');
+     const start={plan:[key,rim],error:2,portrait:{error:2},globalError:0,zoneError:0};
+     const trial=await portraitRear.expose(start,plan=>{
+       if(plan[0].angle!==key.angle||plan[1]!==rim||plan.length!==2)throw Error('Exposure moved a lamp');
+       const error=Math.abs(plan[0].ev-.18);
+       return {...start,error,plan,portrait:{error}};
+     },()=>true,async()=>{});
+     if(trial.portrait.error>=start.portrait.error)throw Error('No improvement in face exposure');
+   }
+ }
+ // Two broad, bright cheeks around a dark face versus a hard key
+ // framed by two thin rear highlights. Wall and hair alone are insufficient.
+ {
+   const w=220,h=230,k=new Uint8Array(w*h),d=new Uint8ClampedArray(4*w*h);
+   const mask={rect:[0,0,w,h],w,h,masks:[new Uint8Array(w*h)]};
+   const report={faces:1,points:[[85,105],[135,105]]};
+   const key={role:'主灯',angle:22,ev:0,height:30};
+   for(const broad of [true,false]){
+     for(let i=0;i<k.length;i++){
+       const depth=61-Math.abs(i%w-110);
+       mask.masks[0][i]=depth<0?255:0;
+       k[i]=depth<0?65:depth<5?225:broad?(depth<18?180:98):148;
+       d.fill(k[i],4*i,4*i+3);
+     }
+     const rig={lights:[key,{role:'辅灯'}]};
+     const detect=()=>portraitRear.detect({w,h,k,d},mask,report,rig.lights[0],rig.lights);
+     const cue=detect();
+     if(!cue?.pair||cue.broad!==broad)throw Error('Bilateral rim width misread');
+     portraitRear.apply(rig,cue);
+     if(rig.lights.length!==(broad?2:3)||!detect()?.pair||
+       ![-1,1].every(s=>rig.lights.some(l=>l.role==='轮廓'&&l.angle*s>90))||
+       (!broad&&rig.lights[0].role!=='主灯'))throw Error('Bilateral rim lost');
+     if(portraitRear.cost(cue,rig.lights.slice(0,-1))<=portraitRear.cost(cue,rig.lights))
+       throw Error('Missing rim was not penalised');
+     for(let i=0;i<k.length;i++)if(i%w<110&&!mask.masks[0][i])k[i]=100;
+     if(detect()?.pair)throw Error('Single edge became two rims');
+   }
+ }
+ // Compare a localised hair highlight to the same blonde hair under
+ // uniform illumination. Reflect both the light and key about the camera.
+ {
+   const w=200,h=240,k=new Uint8Array(w*h),d=new Uint8ClampedArray(4*w*h);
+   const wall=new Uint8Array(w*h),hair=new Uint8Array(w*h);
+   const mask={w,h,rect:[0,0,w,h],masks:[wall,hair]};
+   const report={faces:1,points:[[75,120],[125,120]]};
+   for(const side of [-1,1]){
+     const key={role:'主灯',angle:-35*side},fill={role:'辅灯',angle:40*side};
+     const detect=()=>portraitRear.detect({w,h,k,d},mask,report,key,[key,fill]);
+     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+       const i=y*w+x;
+       wall[i]=Math.abs(x-100)>55?255:0;
+       hair[i]=!wall[i]&&y<76?255:0;
+       k[i]=wall[i]?44:hair[i]?175:112;
+     }
+     if(detect())throw Error('Even hair turned into a lamp');
+     for(let i=0;i<k.length;i++){
+       const y=Math.floor(i/w);
+       if(hair[i]&&side*(i%w-100)>0)k[i]=y<30?224:y<50?181:133;
+       d.fill(k[i],4*i,4*i+3);
+     }
+     const cue=detect(),out={lights:[key,fill]};
+     portraitRear.apply(out,cue);
+     if(cue?.role!=='背光'||cue.angle*side<=90||cue.angle*side>=180||
+       out.lights[1]!==fill||out.lights.length!==3)throw Error('Off-axis hair light or fill lost');
+     if(portraitRear.detect({w,h,k,d},mask,{...report,manual:true},key,[key,fill]))
+       throw Error('Manual portrait triggered hair detection');
+   }
+ }
+ // A known soft side light, mirrored and at two ambient levels.
+ for(const angle of [-85,0,85])for(const fill of [.025,.24]){
+   const samples=[],rad=Math.PI/180;
+   for(let a=-60;a<=60;a+=10)for(let h=-40;h<=40;h+=10){
+     const n=[Math.sin(a*rad)*Math.cos(h*rad),Math.sin(h*rad),Math.cos(a*rad)*Math.cos(h*rad)];
+     const d=(n[0]*Math.sin(angle*rad)+n[2]*Math.cos(angle*rad))*Math.cos(20*rad)+n[1]*Math.sin(20*rad);
+     samples.push({n,w:1,rgb:Array(3).fill(fill+.35*(d+Math.sqrt(d*d+.045)))});
+   }
+   const diffuse=portraitBearing.solve(samples),side=Math.sign(angle);
+   const shades=['颧骨','额头','鼻侧'].map(name=>({name,diff:side*2}));
+   const sh={diffuse,mainAngle:side*55};
+   const bearing=portraitBearing.estimate(sh,shades,80);
+   if(!bearing||Math.abs(bearing.angle-angle)>6)throw Error('Diffuse azimuth or fill bias');
+   if(portraitBearing.solve(samples.slice(0,12))||portraitBearing.estimate(sh,shades,14)||
+     (side&&portraitBearing.estimate(sh,shades.map(p=>({...p,diff:-p.diff})),80)))throw Error('Unreliable face accepted');
+   const rig={lights:[{role:'主灯',angle:sh.mainAngle,height:20},{role:'辅灯',angle:35}]};
+   portraitBearing.apply(rig,bearing);
+   if(rig.lights[1].angle!==35||rig.lights[0].angle!==bearing.angle||
+      portraitBearing.penalty(bearing,rig.lights,[],true)!==0)throw Error('Fixed lamp count or fill changed');
+ }
+ // Independent masks and projections must survive a left/right swap.
+ {
+   const w=128,h=80,rect=[0,0,w,h],masks=Array.from({length:6},()=>new Uint8Array(w*h));
+   for(const [x,y,d] of [[10,10,40],[81,15,30]])for(let j=y;j<y+d;j++)masks[3].fill(255,j*w+x,j*w+x+d);
+   const left=[[20,26],[40,26],[30,36]],right=[[86,26],[106,26],[96,36]];
+   const mask={w,h,rect,masks,faces:[{},{}]};
+   for(const pts of [left,right]){
+     if(!portraitFit.supportsSmall(mask,pts,20,false))throw Error('Second small face rejected');
+   }
+   if(portraitFit.supportsSmall(mask,[left[0],right[1],right[2]],20,false))throw Error('Cross-person landmarks accepted');
+   const people=[left,right].map((points,id)=>({id,weight:id?3:1,report:{faces:2,points},pose:portraitGroup.pose(points,rect),
+     reading:{span:20,shades:[{name:'颧骨',a:points[0],b:points[1]}]}}));
+   const camera={foreground:()=>true,projectFace:(x,y,z,id)=>[id?96:30,36]};
+   const image=new ImageData(w,h);
+   for(let i=0;i<w*h;i++)image.data.fill(i%w<60?70:210,4*i,4*i+4);
+   const options={photo:prepare(image),w,h,mask,rect,camera};
+   const meter=portraitFit.joint(options,people),original=meter.score(image);
+   if(original.faces.length!==2||original.error||original.faces[1].weight!==.75)throw Error('Merged face projection');
+   image.data.fill(0,4*(36*w+30),4*(36*w+30)+3);
+   const changed=meter.score(image);
+   if(changed.error!==17.5||changed.worst!==70||portraitFit.preserves({portrait:changed},{portrait:original}))throw Error('Face lost behind weighted mean');
+   people[0].weight=0;
+   if(portraitFit.joint(options,people).score(image).error)throw Error('Zero-weight face affected the score');
+   const g={skin:[0,35,90,100],mode:0,single:0,pair:[0,1],slot:0};
+   portraitGroup.switchMode(g,1);portraitGroup.choose(g,3);
+   if(portraitGroup.weights(g).join()!=='1,1,1,3')throw Error('Single hero');
+   portraitGroup.switchMode(g,2);
+   portraitGroup.choose(g,3);portraitGroup.choose(g,2);portraitGroup.choose(g,3);
+   if(g.pair.join()!=='3,2')throw Error('Cannot select both heroes independently');
+   portraitGroup.switchMode(g,3);g.custom[2]=15;
+   portraitGroup.switchMode(g,0);portraitGroup.switchMode(g,3);
+   if(g.custom.join()!=='25,25,15,100'||g.skin.join()!=='0,35,90,100')throw Error('Lost independent settings');
+ }
  // Blackout and overfill must fail even if the rest of the frame improves.
  {
    const w=96,h=96,rect=[0,0,w,h],camera={foreground:()=>true,projectFace:(x,y)=>[48+50*x,16+50*(1.56-y)]};
@@ -70,6 +219,17 @@
    const blocked=await lightingSearch.coupled(fixed,[],pairCost,()=>false,async()=>{},4);
    if(exchange.best.error>=fixed.error||exchange.trial?.name!=='双灯光比'||blocked.best!==fixed||
      fixed.plan.some(l=>l.ev!==-1)||exchange.best.plan.length!==2)throw Error('Power exchange or guard');
+   // Individually useful moves can interfere. An overshoot must not be
+   // accepted, and a measured colour guard can still veto the best score.
+   const probes=[{i:1,delta:{height:3},error:2},{i:0,delta:{angle:2},error:3}];
+   const aim=plan=>({plan,error:Math.abs(plan[0].angle-30)+Math.abs(plan[1].height-26)});
+   const seed=aim([lamp,wash]);
+   const combine=guard=>lightingSearch.combine(seed,probes,aim,null,guard,async()=>{});
+   const together=await combine(()=>true),limited=await combine(q=>q.plan[0].angle<30);
+   if(together.best.error!==0||together.trial?.lamps.join()!=='1,2'||together.count!==3||
+      limited.best.error!==2||seed.plan[0].angle!==28||seed.plan[1].height!==23)
+     throw Error('Combined probe failed to recheck the render or guard');
+   if((await combine(()=>false)).best!==seed)throw Error('Combined probe ignored rejection');
    const near=await lightingSearch.coupled(score([lamp]),[],score,()=>true,async()=>{},9);
    if(!near.trial||near.best.plan[0].dist<=lightDistance(lamp,0)||near.best.error>=1)
      throw Error('Single light distance compensation');

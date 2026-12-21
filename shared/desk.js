@@ -6,10 +6,11 @@ const acrDesk=(()=>{
  let state,tab=0,mixer=0,wheel=0,channel=0,node=1,sample=0,original,preview;
  function current(){
    const ref=currentRef();
-   const review=deepReview.applied(false);
+   const review=deepReview.applied(false),skin=colorTransfer.protection(photo?.image);
+   if(state&&state.skin!==skin){state.skin=skin;preview=null}
    if(!state||state.review!==review||study!==state.study||recipe!==state.recipe||ref!==state.ref||photo!==state.photo){
      const source=acrPlan();
-     state={study,recipe,ref,photo,source,review};
+     state={study,recipe,ref,photo,source,review,skin};
      reset();small=original=preview=null;
      const hasValues=rows=>rows?.some(row=>row.some(Number.isFinite));
      tab=Object.values(source.basic||{}).some(Number.isFinite)?0:
@@ -49,7 +50,7 @@ const acrDesk=(()=>{
    if(!preview){
      const point=maskOn&&tab===4&&plan.points?.[sample];
      const probe=point?{point,weights:new Float32Array(input.width*input.height)}:null;
-     const result=renderAcr(input,plan,'all',probe);
+     const result=renderAcrPreview(input,plan,state.ref&&photo.image,null,probe);
      if(probe)drawSelection(probe.weights,input.width,input.height);
      preview=document.createElement('canvas');preview.width=result.width;preview.height=result.height;
      preview.getContext('2d').putImageData(result,0,0);

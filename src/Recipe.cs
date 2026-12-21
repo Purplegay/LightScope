@@ -88,7 +88,7 @@ sealed class Recipe(Study study,Point a,Point b,Profile profile,Residual? differ
         int swing=(profile.Colors[0].R-profile.Colors[0].B)-(profile.Colors[^1].R-profile.Colors[^1].B);
         var ranked=study.Ranked;
         return string.Join(Environment.NewLine,new[]{
-            "LightScope 1.1   Photoshop 复现建议",
+            "光谱暗房 1.1   Photoshop 图层建议",
             study.Info+"   ·   分析尺寸 "+study.Full.W+" × "+study.Full.H,
             "实测   P1 / 10 / 50 / 90 / 99",
             "全图   "+Study.Range(study.Full),"选区   "+Study.Range(Target),

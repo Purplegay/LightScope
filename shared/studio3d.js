@@ -453,10 +453,32 @@
        gl_FragColor.rgb = mix(rgb, max(neutral,vec3(0.)), amount);`);
    };
  }
- function buildSubject(T,data){
+ function groupSubject(T,layout){
+   const group=new T.Group(),heads=[];
+   for(const p of layout){
+     const model=buildMannequin(T),head=new T.Group();
+     // Move the existing head, eyes and ears together around the neck.
+     for(const mesh of model.children.slice(0,5)){mesh.position.y-=1.56;head.add(mesh)}
+     head.position.y=1.56;
+     head.rotation.set(p.pitch,p.yaw,p.roll,'ZXY');
+     model.add(head);model.position.set(p.x,p.y-1.56,p.z);
+     group.add(model);heads[p.id]=head;
+   }
+   group.userData.heads=heads;
+   return group;
+ }
+ function buildSubject(T,data,layout){
+   if(layout&&!data)return groupSubject(T,layout);
    if(!data)return buildMannequin(T);
    const geo=new T.BufferGeometry();
    geo.setAttribute('position',new T.Float32BufferAttribute(data.vertices,3));
+   if(data.garment)geo.setAttribute('garment',new T.BufferAttribute(data.garment,1));
+   if(data.skin)geo.setAttribute('skin',new T.BufferAttribute(data.skin,1));
+   if(data.rimBand)geo.setAttribute('rimBand',new T.BufferAttribute(data.rimBand,1));
+   if(data.rimGap)geo.setAttribute('rimGap',new T.BufferAttribute(data.rimGap,1));
+   if(data.rimLift)geo.setAttribute('rimLift',new T.BufferAttribute(data.rimLift,1));
+   if(data.fringe)geo.setAttribute('fringe',new T.BufferAttribute(data.fringe,1));
+   if(data.cheek)geo.setAttribute('cheek',new T.BufferAttribute(data.cheek,1));
    geo.setIndex(data.triangles);geo.computeVertexNormals();
    const mesh=new T.Mesh(geo,new T.MeshStandardMaterial({color:0xcbd2de,roughness:.72,side:T.DoubleSide}));
    mesh.castShadow=true;mesh.receiveShadow=true;
@@ -475,18 +497,186 @@
    return mesh;
  }
  function syncSubject(){
-   const data=deepReview.surface();
-   if(subject&&data===subjectData)return;
+   const data=deepReview.surface(),layout=portrait?.layout?.();
+   if(subject&&(data||layout)===subjectData)return;
    if(subject){scene.remove(subject);disposeTree(subject)}
-   subjectData=data;subject=buildSubject(THREE,data);scene.add(subject);
+   subjectData=data||layout;subject=buildSubject(THREE,data,layout);scene.add(subject);
  }
  function photoCamera(T,aspect){
    const cam=new T.PerspectiveCamera(49,aspect,.08,30);
    cam.position.set(0,.94,2.12);cam.lookAt(0,.94,0);
    return cam;
  }
+ // Approximate indirect fill from a lit white sweep and nearby surfaces.
+ // Only the measured high-key hypothesis opts in. A beam missing the
+ // wall, pointing back into the room or switched off adds no return.
+ function roomReturn(T,lamp,spot){
+   if(![1,-1].includes(lamp.returnSide)||spot.userData.kind!=='背景'||!spot.intensity)return;
+   const p=spot.position,d=spot.target.position.clone().sub(p).normalize();
+   if(d.z>=0||p.z<=-2.4)return;
+   const t=(-2.4-p.z)/d.z,x=p.x+t*d.x,y=p.y+t*d.y;
+   const area=clamp((2.8-Math.abs(x))/.8)*clamp(Math.min(y,2.9-y)/.6);
+   const flux=spot.intensity*area*(-d.z)*Math.min(1,(1-Math.cos(spot.angle))/.4);
+   if(flux>0){
+     const fill=new T.HemisphereLight(spot.color,spot.color.clone().multiplyScalar(.18),Math.min(3.5,flux/Math.PI));
+     // The hemisphere uses a world-space direction but is parented to the spot.
+     fill.position.set(lamp.returnSide,.35,.65).sub(p);
+     spot.add(fill);
+     // Split the estimated return between diffuse room fill and a
+     // directional reflection. Both disappear with the incident beam.
+     const mix=Number.isFinite(lamp.returnMix)&&Number.isFinite(lamp.returnHeight)&&Number.isFinite(lamp.returnAngle)?clamp(lamp.returnMix,0,.5):0;
+     if(mix){
+       const h=lamp.returnHeight*Math.PI/180,a=lamp.returnAngle*Math.PI/180;
+       const board=new T.DirectionalLight(spot.color,fill.intensity*mix);
+       board.position.set(lamp.returnSide*Math.sin(a)*Math.cos(h),Math.sin(h),Math.cos(a)*Math.cos(h)).sub(p);
+       fill.intensity*=1-mix;
+       spot.add(board);
+     }
+   }
+ }
+ // One diffuse response per receiving material. A projected mesh shares
+ // one draw call, so keep garment and skin responses separate.
+ function receiverMaterial(T,mat,masked,params,flux,face,rims,edge,cheeks){
+   let u=mat.userData.receiver;
+   if(!u&&!params&&!(masked&&face))return;
+   if(!u){
+     u=mat.userData.receiver={value:new T.Vector4(0,0,0,1)};
+     const scatter=mat.userData.scatter={value:0};
+     const head=mat.userData.head={value:new T.Vector4()};
+     const response=mat.userData.response={value:1};
+     const scatterL=mat.userData.scatterL={value:new T.Vector3()};
+     const closeGap=mat.userData.closeGap={value:0};
+     const border=mat.userData.border={value:0};
+     const band=mat.userData.band={value:new T.Vector4()};
+     const dermal=mat.userData.dermal={value:new T.Vector4()};
+     const scatterR=mat.userData.scatterR={value:new T.Vector3()};
+     const cheekL=mat.userData.cheekL={value:new T.Vector3()};
+     const cheekR=mat.userData.cheekR={value:new T.Vector3()};
+     const previous=mat.onBeforeCompile,key=mat.customProgramCacheKey();
+     mat.customProgramCacheKey=()=>key+'-receiver-'+masked;
+     mat.onBeforeCompile=function(shader,renderer){
+       previous.call(this,shader,renderer);
+       shader.uniforms.receiver=u;
+       if(masked){
+         shader.uniforms.scatter=scatter;
+         shader.uniforms.headFrame=head;
+         shader.uniforms.skinResponse=response;
+         shader.uniforms.fringeL=scatterL;
+         shader.uniforms.fringeR=scatterR;
+         shader.uniforms.border=border;
+         shader.uniforms.closeGap=closeGap;
+         shader.uniforms.band=band;
+         shader.uniforms.dermal=dermal;
+         shader.uniforms.cheekL=cheekL;
+         shader.uniforms.cheekR=cheekR;
+         // The silhouette stays in photo space. Evaluate beam falloff and
+         // direction at the corresponding point on the studio-sized face.
+         shader.vertexShader='uniform float border, closeGap; uniform vec4 headFrame; varying vec3 facePoint;\n'+
+           shader.vertexShader.replace('#include <project_vertex>',`
+           // The depth mesh ends at sample centres. Cover only the missing
+           // half cell on the illuminated side and the upper hair edge.
+           if(rimEdge*border>0.){
+             float cell = abs(border)*(2.12-transformed.z);
+             if(abs(rimEdge)>.99)transformed.x += sign(border)*cell;
+             transformed.y += rimLift*cell;
+           }
+           #include <project_vertex>
+           vec3 pointOnHead = (transformed - headFrame.xyz) * headFrame.w + vec3(0.,1.56,.09);
+           facePoint = (modelViewMatrix * vec4(pointOnHead,1.)).xyz;`);
+         shader.fragmentShader='uniform vec4 headFrame; uniform float skinResponse; varying vec3 facePoint;\n'+
+           shader.fragmentShader.replace('#include <lights_fragment_begin>',
+             T.ShaderChunk.lights_fragment_begin.replace('vec3 geometryPosition = - vViewPosition;',`
+             float faceWeight = headFrame.w > 0. ? smoothstep(.5,1.,skinPart) : 0.;
+             vec3 geometryPosition = mix(-vViewPosition, facePoint, faceWeight);`));
+       }
+       if(masked)shader.vertexShader='attribute float garment, skin, fringe, rimBand, rimLift, rimGap, cheek; varying float clothPart, skinPart, hairEdge, rimEdge, cheekSide;\n'+
+         shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nclothPart = garment; skinPart = skin; hairEdge = fringe; cheekSide = cheek; rimEdge = closeGap > 0. && rimGap*border > 0. ? rimGap : rimBand;');
+       shader.fragmentShader='uniform vec4 receiver;\n'+(masked?'uniform vec4 band, dermal; uniform vec3 fringeL, fringeR, cheekL, cheekR; uniform float scatter; varying float clothPart, skinPart, hairEdge, rimEdge, cheekSide;\n':'')+
+         shader.fragmentShader.replace('#include <tonemapping_fragment>',
+           'gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * receiver.a + receiver.rgb, '+
+           (masked?'clothPart':'1.')+');'+(masked?`
+           gl_FragColor.rgb *= mix(1., skinResponse, faceWeight);
+           gl_FragColor.rgb += skinPart * receiver.rgb * scatter;
+           if(skinPart>.99 && clothPart<.01)
+             gl_FragColor.rgb += max(-cheekSide,0.) * cheekL + max(cheekSide,0.) * cheekR;
+           if(max(skinPart,clothPart)<.01)
+             gl_FragColor.rgb += max(-hairEdge,0.) * fringeL + max(hairEdge,0.) * fringeR;
+           if(band.w != 0. && clothPart < .01){
+             float grazing = max(0.,rimEdge*band.w);
+             if(grazing>0.){
+               vec3 bounce = mix(band.rgb, dermal.rgb, skinPart);
+               gl_FragColor.rgb += grazing * bounce;
+             }else if(abs(rimEdge)<.01 && skinPart>.99){
+               float lightness = dot(gl_FragColor.rgb,vec3(.213,.715,.072));
+               gl_FragColor.rgb *= 1. - dermal.w*smoothstep(.06,.45,lightness);
+             }
+           }`:'')+'\n#include <tonemapping_fragment>');
+     };
+     mat.needsUpdate=true;
+   }
+   mat.userData.scatter.value=params?.scatter||0;
+   if(masked){
+     if(face)mat.userData.head.value.fromArray(face.frame);
+     else mat.userData.head.value.set(0,0,0,0);
+     mat.userData.response.value=face?.gain??1;
+     mat.userData.scatterL.value.fromArray(rims?.[0]??[0,0,0]);
+     mat.userData.scatterR.value.fromArray(rims?.[1]??[0,0,0]);
+     mat.userData.cheekL.value.fromArray(cheeks?.[0]??[0,0,0]);
+     mat.userData.cheekR.value.fromArray(cheeks?.[1]??[0,0,0]);
+     mat.userData.closeGap.value=edge?.closeGap?1:0;
+     mat.userData.border.value=edge?.border??0;
+     if(edge){
+       mat.userData.band.value.set(...edge.outer,edge.side);
+       mat.userData.dermal.value.set(...edge.skin,edge.balance);
+     }else mat.userData.band.value.set(0,0,0,0);
+   }
+   if(!params){u.value.set(0,0,0,1);return}
+   const {gain,tint,bounce}=params;
+   u.value.set(...tint.map((v,k)=>v*bounce*flux[k]),gain);
+ }
+ function receiverFlux(spots){
+   // Approximate flux intercepted in the subject's vicinity. Turning a
+   // head away or disabling it removes its contribution to the return.
+   const power=[0,0,0];
+   for(const s of spots){
+     const ray=s.target.position.clone().sub(s.position).normalize();
+     const to=s.position.clone().set(0,1.25,0).sub(s.position);
+     const d=Math.max(.5,to.length()),edge=Math.cos(s.angle);
+     const coverage=clamp((ray.dot(to.normalize())-edge)/(1-edge));
+     const amount=s.intensity*(1-edge)*coverage/d**s.decay;
+     s.color.toArray().forEach((v,i)=>power[i]+=v*amount);
+   }
+   return power.map(v=>Math.min(2,v/Math.PI));
+ }
+ function fringeFlux(spots){
+   return [-1,1].map(side=>receiverFlux(spots.filter(s=>
+     s.userData.kind==='轮廓'&&s.position.z<0&&s.position.x*side>0)));
+ }
+ function receiverLight(room,model,spots,profile){
+   room.userData.receivers=!!profile;
+   const flux=receiverFlux(spots);
+   const powers=(profile?.fringe||profile?.cheek)&&fringeFlux(spots);
+   const rims=profile?.fringe&&powers?.map((power,i)=>
+     power.map((v,k)=>v*profile.fringe[i][k]));
+   const cheeks=profile?.cheek&&powers?.map((power,i)=>
+     power.map((v,k)=>v*profile.cheek[i][k]));
+   const fit=profile?.rimDetail;
+   let edge;
+   if(fit&&powers){
+     const power=powers[fit.side<0?0:1];
+     const apply=tint=>power.map((p,k)=>p*tint[k]);
+     const ratio=Math.min(1,Math.max(...power)/fit.reference);
+     edge={side:fit.side,closeGap:fit.closeGap,border:fit.side*ratio*(fit.span||0),outer:apply(fit.outer),skin:apply(fit.skin),balance:ratio*fit.balance};
+   }
+   receiverMaterial(THREE,room.userData.wall,false,profile?.wall,flux);
+   receiverMaterial(THREE,room.userData.floor,false,profile?.floor,flux);
+   model.traverse(o=>{
+     if(!o.material?.userData.fabric)return;
+     receiverMaterial(THREE,o.material,!!o.geometry.attributes.garment,profile?.cloth,flux,profile?.face,rims,edge,cheeks);
+   });
+ }
  function framed(){return !outdoorMode&&rigState.floorProfile&&rigState.photoFrame}
- async function openReview(w,h,outdoor,surface=null,profile=rigState.floorProfile,backdrop=rigState.backdrop){
+ async function openReview(w,h,outdoor,surface=null,profile=rigState.floorProfile,backdrop=rigState.backdrop,layout=null){
    const T=await ensureThree();
    const r=new T.WebGLRenderer({antialias:true,alpha:false,preserveDrawingBuffer:true});
    configure(r);r.setSize(w,h,false);
@@ -495,7 +685,7 @@
    // Fixed frontal view, just inside the editor's camera prop.
    const cam=photoCamera(T,w/h);
    const lights=new T.Group();
-   const mannequin=buildSubject(T,surface);
+   const mannequin=buildSubject(T,surface,layout);
    world.add(mannequin);
    const c=document.createElement('canvas');c.width=w;c.height=h;
    const ctx=c.getContext('2d',{willReadFrequently:true});
@@ -507,6 +697,23 @@
    world.overrideMaterial=matte;
    r.render(world,cam);ctx.drawImage(r.domElement,0,0);
    const mask=ctx.getImageData(0,0,w,h).data;
+   const owners=[];
+   if(layout&&!surface){
+     // Depth test each head against all bodies. Never sample a nearer
+     // person's shoulder or face as the hidden person's cheek.
+     const black=new T.MeshBasicMaterial({color:0,fog:false,toneMapped:false});
+     world.overrideMaterial=null;
+     const saved=new Map();
+     mannequin.traverse(o=>{if(o.isMesh){saved.set(o,o.material);o.material=black}});
+     for(const [id,head] of mannequin.userData.heads.entries()){
+       head.traverse(o=>{if(o.isMesh)o.material=matte});
+       r.render(world,cam);ctx.drawImage(r.domElement,0,0);
+       owners[id]=ctx.getImageData(0,0,w,h).data;
+       head.traverse(o=>{if(o.isMesh)o.material=black});
+     }
+     for(const [o,m] of saved)o.material=m;
+     black.dispose();
+   }
    world.overrideMaterial=null;world.background=background;matte.dispose();
    world.add(room,hemi,lights);
    setMaterials(room,mannequin,hemi,r,outdoor?null:profile,outdoor?null:backdrop);
@@ -526,12 +733,13 @@
      return indices;
    }
    let last=[];
-   function render(plan,reflect=rigState.floorEnabled!==false){
+   function render(plan,reflect=rigState.floorEnabled!==false,receivers=null){
      const next=plan.map((l,i)=>{
-       const key=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.ev,l.hex,l.modifier,l.soft]);
+       const key=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.returnSide,l.returnMix,l.returnHeight,l.returnAngle,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.ev,l.hex,l.modifier,l.soft]);
        if(last[i]?.key===key)return last[i];
        const beam=emitter(T,l,i),{spot}=beam;
        const bounce=reflect&&!outdoor?floorReturn(T,beam,mannequin,room.userData.floor,shadowBudget(plan.length,i)):null;
+       if(!outdoor)roomReturn(T,l,spot);
        spot.shadow.autoUpdate=false;spot.shadow.needsUpdate=true;
        return {key,spot,bounce};
      });
@@ -539,23 +747,28 @@
      last.forEach(({spot,bounce},i)=>{if(spot!==next[i]?.spot){spot.shadow.dispose();if(bounce)disposeTree(bounce)}});
      last=next;
      for(const {spot,bounce} of next){lights.add(spot,spot.target);if(bounce)lights.add(bounce)}
+     if(receivers||room.userData.receivers)receiverLight(room,mannequin,next.map(q=>q.spot),receivers);
      r.render(world,cam);
      if(r.getContext().isContextLost())throw Error('3D 影棚渲染中断，本次参数未应用');
      ctx.drawImage(r.domElement,0,0);
      return ctx.getImageData(0,0,w,h);
    }
    function close(){disposeTree(world);r.dispose();r.forceContextLoss()}
-   function projectFace(x,y,z){
-     const p=new T.Vector3(x,y,z).project(cam);
+   function projectFace(x,y,z,id){
+     const head=mannequin.userData.heads?.[id];
+     const p=head?head.localToWorld(new T.Vector3(x,y-1.56,z)).project(cam):new T.Vector3(x,y,z).project(cam);
      return [(1+p.x)*w/2,(1-p.y)*h/2];
    }
-   return {render,close,region,projectFace,foreground:j=>mask[j]>127};
+   function flux(){return receiverFlux(last.map(q=>q.spot))}
+   const rimPower=()=>fringeFlux(last.map(q=>q.spot));
+   return {render,close,region,flux,rimPower,projectFace,foreground:(j,id)=>(owners[id]||mask)[j]>127};
  }
  function buildLightRig(T,L,i,isSel){
    const g=new T.Group();
    const sourceBeam=emitter(T,L,i),{spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
    const muted=mutedPreview.has(L);
    if(muted)spot.intensity=0;
+   if(!outdoorMode)roomReturn(T,L,spot);
    if(!outdoorMode&&rigState.floorEnabled!==false){
      const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,shadowBudget(rigState.lights.length,i));
      if(bounce)g.add(bounce);
@@ -752,6 +965,11 @@
    pickables=[];labelAnchors=[];
    const sel=clamp(rigState.selected,0,rigState.lights.length-1);
    rigState.lights.forEach((L,i)=>lightGroup.add(buildLightRig(THREE,L,i,i===sel)));
+   const profile=outdoorMode?null:deepReview.applied(true)?.reflection?.profile;
+   if(profile||roomGroup.userData.receivers){
+     const spots=lightGroup.children.flatMap(group=>group.children.filter(o=>o.isSpotLight&&o.userData.kind));
+     receiverLight(roomGroup,subject,spots,profile);
+   }
    renderOnce();
  }
 

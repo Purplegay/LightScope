@@ -21,7 +21,7 @@ try {
         if ($LASTEXITCODE) { throw "Publish failed for $name" }
         Copy-Item -LiteralPath LICENSE, README.md, shared/Lucide-LICENSE.txt -Destination $out -Force
     }
-    Copy-Item -LiteralPath 一键检查并下载离线大模型.bat,fetch-vlm-7b.ps1 -Destination artifacts/desktop -Force
+    Copy-Item -LiteralPath '一键检查并下载离线大模型.bat','仅校验离线大模型.bat','fetch-vlm-7b.ps1','LightScope-离线大模型手动下载说明.txt' -Destination artifacts/desktop -Force
     if ($AI) {
         node shared/build.cjs --ai-dir
         if ($LASTEXITCODE) { throw 'AI dir build failed. Run ./fetch-ai.ps1 first.' }

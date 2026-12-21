@@ -352,7 +352,7 @@ function backdropCard(study){
  const colors=wallColors(study,rigState.floorProfile);
  const names=list=>list.map(c=>(c.angle>0?'右':'左')+'侧 '+lightColorMeta(c.linRgb).label).join('、');
  let s='<div class="card" id="backdropStudy"><h3>背景颜色来源</h3>';
- if(study?.lights.length&&!rigState.targetCount)s+='<p>疑似背景灯 · '+names(study.lights)+'。亮斑向周围逐渐变暗、褪色。</p>';
+ if(study?.lights.length&&!rigState.targetCount)s+='<p>疑似背景灯 · '+names(study.lights)+'。</p>'+study.lights.map(l=>'<p>'+escHtml(l.note)+'</p>').join('');
  if(study?.ambient.length&&!rigState.targetCount){
    const both=study.wall[0]&&study.wall[1]&&colorAngleDeg(...study.wall)<10;
    s+='<p>'+(study.asLamp?'正试用背景灯备选':'优先按环境色处理')+' · '+
@@ -445,6 +445,13 @@ function reEstimateRig(count=rigState.targetCount){
    }
  }
  if(!count&&backdrop&&!out.comparison?.prefer)out.backdrop=backdrop;
+ if(rigState.sceneMode==='studio'&&!out.comparison?.prefer&&faceRd?.bearing){
+   portraitBearing.apply(out,faceRd.bearing);
+ }
+ if(!count&&rigState.sceneMode==='studio'&&!out.comparison?.prefer&&faceRd&&!backdrop?.lights.length){
+   const cue=portraitRear.detect(photo,portrait.segMasks(),portrait.report(),out.lights[0],out.lights);
+   portraitRear.apply(out,cue);
+ }
  rigState.autoLights=out.lights.map(l=>({...l}));
  if(typeof rigMemory!=='undefined')out=rigMemory.calibrate(photo,area,out);
  applyShRig(out);

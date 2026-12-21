@@ -133,7 +133,7 @@ static class RigPlan
         var visual=new DrawingVisual();
         using(var dc=visual.RenderOpen()){
             dc.DrawRectangle(Ink("#1B1D22"),null,new Rect(0,0,1392,1060));
-            Text(dc,"LightScope    /    人像布光图",36,20,26,"#F1F2F5",false,true);
+            Text(dc,"光谱暗房    /    人像布光图",36,20,26,"#F1F2F5",false,true);
             Text(dc,"复拍方案    ·    机位距 2.50 m    ·    眼高 1.55 m",932,26,17,"#AFB8C3");
             dc.DrawImage(Plan(lamps,false),new Rect(36,82,640,640));
             dc.DrawImage(Plan(lamps,true),new Rect(716,82,640,640));

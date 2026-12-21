@@ -125,7 +125,9 @@ try {
     Invoke-ReleaseTool node @('shared/build.cjs','--out-dir',$base)
     Rename-Item -LiteralPath "$base/LightScope-Web.html" -NewName LightScope-Basic.html
     Invoke-ReleaseTool node @('shared/build.cjs','--ai-dir','--out-dir',$base)
-    Copy-Item -LiteralPath LICENSE,shared/ai-assets.json,artifacts/ai-assets/apache.txt,desktop/使用说明.txt,desktop/THIRD-PARTY.txt,一键检查并下载离线大模型.bat,fetch-vlm-7b.ps1 -Destination $base
+    Copy-Item -LiteralPath LICENSE,shared/ai-assets.json,artifacts/ai-assets/apache.txt,desktop/使用说明.txt,desktop/THIRD-PARTY.txt -Destination $base
+    $vlmFiles = @('一键检查并下载离线大模型.bat','仅校验离线大模型.bat','fetch-vlm-7b.ps1','LightScope-离线大模型手动下载说明.txt')
+    Copy-Item -LiteralPath $vlmFiles -Destination $base
     $runtimePacks=Get-ChildItem -LiteralPath "$work/build" -Recurse -Filter project.assets.json | Select-Object -First 1
     $assetsJson=Get-Content -Raw -LiteralPath $runtimePacks.FullName | ConvertFrom-Json -AsHashtable
     foreach ($pack in $assetsJson.project.frameworks.Values.downloadDependencies) {
@@ -157,13 +159,23 @@ try {
         $path=Join-Path $unpacked "ai/$file"
         if ((Get-FileHash -LiteralPath $path).Hash -ne $manifest[$file].sha256) { throw "Model mismatch: $file" }
     }
-    foreach ($file in '一键检查并下载离线大模型.bat','fetch-vlm-7b.ps1') {
-        if (!(Test-Path -LiteralPath (Join-Path $unpacked $file) -PathType Leaf)) { throw "Missing installer: $file" }
+    foreach ($file in $vlmFiles) {
+        $path=Join-Path $unpacked $file
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing 7B file: $file" }
+        if ((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath $file).Hash) {
+            throw "7B file mismatch: $file"
+        }
+        if ($file -like '*.bat' -and [IO.File]::ReadAllText($path) -match '(?<!\r)\n') {
+            throw "Use Windows CRLF line endings: $file"
+        }
     }
     $installer=[IO.File]::ReadAllText((Join-Path $unpacked '一键检查并下载离线大模型.bat'))
-    if ($installer -match '(?<!\r)\n' -or !$installer.Contains('fetch-vlm-7b.ps1')) {
-        throw 'Invalid 7B installer. Use Windows CRLF line endings and include fetch-vlm-7b.ps1.'
+    $checker=[IO.File]::ReadAllText((Join-Path $unpacked '仅校验离线大模型.bat'))
+    if (!$installer.Contains('fetch-vlm-7b.ps1') -or !$installer.Contains('-CheckOnly') -or
+        !$checker.Contains('一键检查并下载离线大模型.bat" check')) {
+        throw 'Invalid 7B download or offline verification launcher.'
     }
+    Write-Output 'PASS 7B download, offline verification and manual guide'
     if (Get-ChildItem -LiteralPath $unpacked -Recurse -File | Where-Object { $_.Extension -eq '.gguf' -or $_.Name -eq 'llama-server.exe' }) {
         throw 'Optional 7B runtime or weights found in release'
     }

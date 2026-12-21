@@ -1,5 +1,5 @@
 <Window x:Class="LightScope.VisionWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LightScope  ·  VisionLOG 还原"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="光谱暗房  ·  VisionLOG 还原"
  Width="1420" Height="900" MinWidth="920" MinHeight="620" WindowStartupLocation="CenterOwner"
  Background="#131417" Foreground="#EAEBEC" FontFamily="Microsoft YaHei UI" FontSize="13"
  UseLayoutRounding="True" AllowDrop="True">
@@ -12,7 +12,7 @@
      <Button Name="Import" Tag="M3,7 L3,4 10,4 13,7 21,7 21,10 M2,10 L22,10 19,20 5,20 Z" Content="读取 XMP"/>
      <Button Name="Preset" Content="另存 XMP" Margin="8,0"/>
      <Button Name="Package" Content="导出还原包" Tag="M4,14 V20 H20 V14 M12,3 V15 M7,8 L12,3 17,8" Margin="0,0,10,0"/>
-     <Button Name="Next" Content="还原后迁移 →" Style="{StaticResource Primary}"/>
+     <Button Name="Next" Content="还原后调色 →" Style="{StaticResource Primary}"/>
     </StackPanel>
     <Path Data="M3,3 V21 H21 M6,17 C16,16 9,6 21,5" Stroke="{StaticResource Accent}" StrokeThickness="2" Width="24" Height="24" VerticalAlignment="Center"/>
     <TextBlock Text="VisionLOG" FontFamily="Segoe UI Semibold" Margin="11,0,14,2" FontSize="22" VerticalAlignment="Center"/>
@@ -51,7 +51,7 @@
       <TextBlock Text="使用已套 VisionLOG 的灰片。XMP 仅读取复合曲线和优化饱和度。" Style="{StaticResource Note}" Margin="0,8,0,12"/>
       <StackPanel Orientation="Horizontal">
        <Button Name="Reset" Content="直线"/>
-       <Button Name="Suggest" Content="按灰片建议" Margin="6,0" Background="#273D39" Foreground="{StaticResource Ice}"/>
+       <Button Name="Suggest" Content="灰片还原" Margin="6,0" Background="#273D39" Foreground="{StaticResource Ice}"/>
        <Button Name="DoubleS" Content="双倒 S 起点"/>
       </StackPanel>
       <Border Style="{StaticResource Frame}" Background="#101114" Padding="4" Margin="0,12">
@@ -63,9 +63,9 @@
        <TextBlock Text="输入" Style="{StaticResource Label}"/><TextBox Name="InputCode" Width="45" Margin="6,0,12,0"/>
        <TextBlock Text="输出" Style="{StaticResource Label}"/><TextBox Name="OutputCode" Width="45" Margin="6,0,12,0"/>
        <Button Name="Update" Padding="10,5" Content="更新"/>
-       <Button Name="Remove" Padding="10,5" Margin="6,0,0,0" Content="删点"/>
+       <Button Name="Remove" Padding="10,5" Margin="6,0,0,0" Content="删除节点"/>
       </StackPanel>
-      <TextBlock Text="单击加点，拖动调整，右键删点。两端黑白场可移动。" Style="{StaticResource Note}" Margin="0,8,0,12"/>
+      <TextBlock Text="单击加点，拖动调整，右键删除节点。两端黑白场可移动。" Style="{StaticResource Note}" Margin="0,8,0,12"/>
       <Border Height="1" Background="{StaticResource Hair}" Margin="0,0,0,14"/>
       <DockPanel><TextBlock Name="RefineNumber" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" FontFamily="{StaticResource Digits}" FontSize="15"/><TextBlock Text="优化饱和度" FontWeight="SemiBold"/></DockPanel>
       <Slider Name="Refine" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,6,0,0"/>

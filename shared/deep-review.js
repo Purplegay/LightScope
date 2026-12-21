@@ -107,7 +107,7 @@ const deepReview=(()=>{
    },320);
  }
  function fitKey(){
-   return JSON.stringify([lightingRect(),rigState.lights,rigState.backdrop,portrait?.report()?.points]);
+   return JSON.stringify([lightingRect(),rigState.lights,rigState.backdrop,portrait?.report()?.points,portrait?.people?.()?.map(p=>[p.weight,p.points])]);
  }
  function reusable(s){
    return s.control&&s.key===fitKey()&&s.surface===rigState.floorSurface&&s.choices===rigState.comparison;
@@ -185,7 +185,7 @@ const deepReview=(()=>{
    const r=s.result;
    return {model:s.model,analysis:r.analysis,applied:!!s.applied,source:r.single?'假设底片':light?r.renderer:'A → B',
      portrait:r.best.portrait?{before:r.first.portrait,after:r.best.portrait}:undefined,
-     midtones:r.midtones,modelFit:r.modelFit,receivers:r.best.readings?{aligned:r.aligned,initial:r.first.readings,final:r.best.readings,grid:r.best.globalError,mannequin:r.best.mannequin}:undefined,comparison:r.comparison?.map(({image,...scores})=>scores),baseline:r.first.error,final:r.best.error,tuning:r.tuning?.summary,changes:r.changes,local:r.best.local,rounds:r.rows,confidence:r.confidence,evidence:r.proof,limitations:r.explain,observations:r.notes};
+     midtones:r.midtones,reflection:r.reflection&&(({image,preview,...metrics})=>metrics)(r.reflection),modelFit:r.modelFit,receivers:r.best.readings?{aligned:r.aligned,initial:r.first.readings,final:r.best.readings,grid:r.best.globalError,mannequin:r.best.mannequin}:undefined,comparison:r.comparison?.map(({image,...scores})=>scores),baseline:r.first.error,final:r.best.error,tuning:r.tuning?.summary,changes:r.changes,local:r.best.local,rounds:r.rows,confidence:r.confidence,evidence:r.proof,limitations:r.explain,observations:r.notes};
  }
  function mount(){
    if(job&&!valid(job.state))cancel();
@@ -217,7 +217,7 @@ const deepReview=(()=>{
      '，标准人台网格误差 '+r.first.mannequin.grid.toFixed(2)+' → '+r.best.mannequin.grid.toFixed(2)+'。</p></details>';
  }
  function lightingDetail(r,s,btn){
-   const t=r.tuning?.summary;
+   const t=r.tuning?.summary,reflection=r.reflection;
    if(!t)return '';
    const dp=x=>x.toFixed(2);
    const f=t.focus;
@@ -228,10 +228,19 @@ const deepReview=(()=>{
    const protection=t.protected.map(p=>'#'+p.index+' '+p.role+'　'+dp(p.before)+' → '+dp(p.after)).join('<br>');
    const check=protection?'<p>逐灯关闭后，受光区的平均 RGB 变化量（细调前 → 后）<br>'+protection+'</p>':'';
    if(!r.surface)return progress+reason+'<p>人物或深度信息不足，使用标准人台复核。</p>'+check;
+   const rows=reflection?reflection.detail.rows.map(q=>({...q,before:t.regions.find(v=>v.name===q.name)?.before??q.error})):t.regions;
+   const materials=reflection?.profile.wall?'<p>灯位已锁定，按背景和衣料分别估算反射。人台全图误差 '+dp(reflection.gridBefore)+' → '+dp(reflection.gridAfter)+'，九点面部亮度不变。上方综合分仍用于比较原布光方案。</p>':'';
    const table='<div class="reviewDiff reviewLocal"><b>分区误差</b><b>细调前</b><b>细调后</b>'+
-     t.regions.map(q=>'<span>'+q.name+'</span><span>'+dp(q.before)+'</span><span class="'+(q.error<=q.before?'better':'worse')+'">'+dp(q.error)+'</span>').join('')+'</div>';
+     rows.map(q=>'<span>'+q.name+'</span><span>'+dp(q.before)+'</span><span class="'+(q.error<=q.before?'better':'worse')+'">'+dp(q.error)+'</span>').join('')+'</div>';
 
-   return progress+'<details class="reviewAreas" open><summary>可见表面 · 分区误差 '+dp(t.regionalBefore)+' → '+dp(t.regionalAfter)+'</summary>'+
+   const skin=reflection?.priorSkin;
+   const correction=skin?'<p>近景面部按人台尺寸计算受光。可见面部平均亮度 '+dp(skin[1])+' → '+
+     dp(reflection.visible[1][1])+'，目标 '+dp(skin[0])+'。背景和服装采样不变。</p>':'';
+   const rim=reflection?.rimLight;
+   const fringe=reflection?.contours?'<p>发缘受光 · '+reflection.contours.map(q=>q.name+'误差 '+dp(q.start)+' → '+dp(q.error)).join('，')+
+     (rim?'。</p><p>'+rim.name+'平均亮度 '+dp(rim.prior)+' → '+dp(rim.rendered)+'，目标 '+dp(rim.targetMean)+
+       '。低于目标超过 60 级的采样点 '+rim.darkBefore+' → '+rim.darkAfter+'，共 '+rim.count+' 个。':'。面部采样不变。')+'</p>':'';
+   return progress+materials+correction+fringe+'<details class="reviewAreas" open><summary>可见表面 · 分区误差 '+dp(t.regionalBefore)+' → '+dp(reflection?.detail.error??t.regionalAfter)+'</summary>'+
      '<div class="reviewImages"><figure><canvas></canvas><figcaption>目标照片</figcaption></figure>'+
      '<figure><canvas></canvas><figcaption>细调前</figcaption></figure><figure><canvas></canvas><figcaption>细调后</figcaption></figure></div>'+
      table+'<p>按照片深度估计可见表面，未补全背面。分区比较明暗、渐变和偏色，越低越接近。上方综合分使用'+(r.aligned?'照片可见表面':'标准人台')+'。</p>'+
@@ -255,6 +264,9 @@ const deepReview=(()=>{
    return '<div class="reviewDiff"><b>人像优先 · '+escHtml(b.label)+'</b><br>面部亮度（0–255） · 原图 '+fmt(b.target)+
      '<br>起始 '+fmt(a.rendered)+' → 拟合 '+fmt(b.rendered)+
      '<br>测光点平均绝对误差 '+fmt(a.error)+' → '+fmt(b.error)+
+     (b.faces?'<p>最大五官平均误差 '+fmt(a.worst)+' → '+fmt(b.worst)+'</p>'+b.faces.map((p,i)=>
+       '<p>人物 '+(p.id+1)+' · '+(p.weight?round(p.weight*100)+'%':'仅预览')+' · 原图 '+fmt(p.target)+' / 模拟 '+fmt(p.rendered)+
+       '<br>五官误差 '+fmt(a.faces[i].error)+' → '+fmt(p.error)+'</p>').join(''):'')+
      (b.gap>22?'<p>面部仍偏'+(b.rendered<b.target?'暗':'亮')+'，请复核灯头落点与人脸定位。</p>':'')+
      (b.parts.length>1?'<details><summary>查看各部位亮度</summary><table><tr><th>画面</th><th>原图</th><th>起始</th><th>拟合</th></tr>'+
        b.parts.map((p,i)=>'<tr><td>'+escHtml(p.name)+'</td><td>'+fmt(p.target)+'</td><td>'+fmt(a.parts[i].rendered)+'</td><td>'+fmt(p.rendered)+'</td></tr>').join('')+
@@ -307,13 +319,13 @@ const deepReview=(()=>{
          (row.delta?'模型建议量（从暗到亮）<br>亮度 '+row.delta.tone.join(' / ')+'<br>红 '+row.delta.red.join(' / ')+'　蓝 '+row.delta.blue.join(' / ')+'<br>':'')+
          (row.probes?'首次 '+dp(row.proposal)+' · 保留 '+dp(row.kept)+' · 拦下 '+row.blocked+' 次退步<br>':'')+
          escHtml(row.reason)+(r.notes[i]?'<br>模型依据 · '+escHtml(r.notes[i]):'')+'</p>':
-         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.subject?'模型判断 · '+escHtml(row.subject)+'<br>':'')+(row.trials?.some(t=>t.name)?row.trials.map(t=>(t.independent?'补试 ':'')+'#'+t.lamp+(t.secondLamp&&t.secondLamp!==t.lamp?' 和 #'+t.secondLamp:'')+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的模型方向。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
+         '<p>第 '+(i+1)+' 轮 · 保留'+row.winner+'<br>'+(row.subject?'模型判断 · '+escHtml(row.subject)+'<br>':'')+(row.trials?.some(t=>t.name)?row.trials.map(t=>(t.independent?'补试 ':'')+'#'+(t.lamps?t.lamps.join('、#'):t.lamp+(t.secondLamp&&t.secondLamp!==t.lamp?' 和 #'+t.secondLamp:''))+' '+escHtml(t.name)).join('、')+'<br>粗调 ':'模型 ')+dp(row.proposal)+' → 试算后 '+dp(row.refined)+'<br>对照 '+dp(row.previous)+(row.probes!=null?' · '+row.probes+' 次试算':'')+'<br>'+(row.probes===0?'未收到可用的模型方向。<br>':'')+(row.rejected?(light?'模型方案丢失有局部依据的受光区域，未采用。<br>':'模型方案让局部颜色偏差变大，未采用。<br>'):'')+(row.trials&&r.notes[i]?'模型依据 · '+escHtml(r.notes[i])+'<br>':'')+(row.trials?row.trials.map(t=>t.name?escHtml(t.name)+' · '+(t.error==null?'未改善':dp(t.error)):'').filter(Boolean).join('，'):escHtml(r.notes[i]||''))+'</p>'+(light?changeList(row.changes):'')).join('')+
        '<p>'+escHtml(info)+'</p></details><p>'+escHtml(r.explain)+'</p>'+
        (s.applied?btn('quick','撤回复核，恢复应用前参数'):btn('apply',light?'应用到灯阵':'应用到 ACR 面板',true,!!job));
    }
    root.innerHTML=html;
    if(r)root.querySelectorAll('canvas').forEach((c,i)=>{
-     const img=[r.target,light?r.first.image:r.input,r.best.image,...(r.comparison||[]).map(q=>q.image),r.target,r.tuning?.initial,r.tuning?.preview][i];
+     const img=[r.target,light?r.first.image:r.input,r.reflection?.image??r.best.image,...(r.comparison||[]).map(q=>q.image),r.target,r.tuning?.initial,r.reflection?.preview??r.tuning?.preview][i];
      c.width=img.width;c.height=img.height;c.getContext('2d').putImageData(img,0,0);
    });
    root.onclick=e=>{
@@ -353,5 +365,9 @@ const deepReview=(()=>{
    if(job?.state.light)cancel();
    states.delete(true);
  }
- return {applied,mount,summary,input,surface,capture,restoreEdit,invalidateLighting};
+ function invalidateColor(){
+   if(job&&!job.state.light)cancel();
+   states.delete(false);
+ }
+ return {invalidateColor,fitPeople:()=>run(true,true),applied,mount,summary,input,surface,capture,restoreEdit,invalidateLighting};
 })();

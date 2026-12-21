@@ -78,7 +78,9 @@ const photoSlides=(()=>{
    }};
  }
  function colorSteps(plan,summary=false){
-   const steps=[],p={basic:{},curves:{},hsl:Array.from({length:3},()=>Array(8).fill(0)),grades:Array.from({length:4},()=>[0,0,0]),points:[]};
+   // Rendering mode belongs to every cumulative step, not to a single slider.
+   const steps=[],p={palette:plan.palette,paper:plan.paper,
+     basic:{},curves:{},hsl:Array.from({length:3},()=>Array(8).fill(0)),grades:Array.from({length:4},()=>[0,0,0]),points:[]};
    let group=0;
    const add=(title,settings,effect,focus={})=>steps.push({title,settings,effect,group,focus,plan:summary?null:structuredClone(p)});
    const basic=plan.basic||{};
@@ -351,8 +353,9 @@ const photoSlides=(()=>{
  }
  function showColor(page){
    const {input,prior}=page;
-   const a=prior?renderAcr(input,prior,'all'):input;
-   let plan=structuredClone(page.plan),b=renderAcr(input,plan,'all');
+   const render=p=>renderAcrPreview(input,p,page.protectedSource,page.area);
+   const a=prior?render(prior):input;
+   let plan=structuredClone(page.plan),b=render(plan);
    const {rect,changed}=difference(a,b);
    let selected=null,after;
    function draw(crop){
@@ -391,7 +394,7 @@ const photoSlides=(()=>{
      after.parentNode.querySelector('figcaption').textContent='本步试调';
      cancelAnimationFrame(pendingPaint);
      pendingPaint=requestAnimationFrame(()=>{
-       b=renderAcr(input,plan,'all');
+       b=render(plan);
        after.getContext('2d').putImageData(b,-(selected?.[0]||0),-(selected?.[1]||0));
      });
    }
@@ -441,7 +444,7 @@ const photoSlides=(()=>{
    }
    function resetStep(){
      cancelAnimationFrame(pendingPaint);
-     plan=structuredClone(page.plan);b=renderAcr(input,plan,'all');
+     plan=structuredClone(page.plan);b=render(plan);
      $('slideSettings').textContent=page.settings;
      $('slideEffect').textContent=page.effect;
      $('slideProof').textContent=changed?'':'本步在当前预览中没有可见的变化。';
@@ -505,7 +508,8 @@ const photoSlides=(()=>{
        plan=exercise(input);steps=colorSteps(plan);
      }
      const source=(plan?.label?.startsWith('单图')?plan.label:desk&&acrDesk.edited()?'当前试调':plan?.label||'当前照片')+' · sRGB 近似预览';
-     steps.forEach((s,i)=>slides.push({...s,input,prior:steps[i-1]?.plan,label,file,source}));
+     const protectedSource=desk&&currentRef()?item.img:null;
+     steps.forEach((s,i)=>slides.push({...s,input,prior:steps[i-1]?.plan,label,file,source,protectedSource,area:rect}));
      if(!steps.length)slides.push({label,file,source,views,title:'没有可演示的调整',
        effect:muted.length?'已关闭'+muted.join('、')+'。打开有调整值的组后再放映。':'请在 ACR 面板试调，或导入有调整值的配方。'});
    }else{
@@ -624,7 +628,8 @@ const photoSlides=(()=>{
  };
  function compare(group,prior,plan,effect){
    const title=group+' · 开关对照';
-   slides=[{title,compare:group,input:frame(photo.image),prior,plan,effect,
+   slides=[{title,compare:group,input:deepReview.input(frame(photo.image)),prior,plan,effect,
+     protectedSource:currentRef()?photo.image:null,
      label:'A 原片',file:photos[active].name,source:'其他组保持当前设置 · sRGB 近似预览'}];
    $('slideKind').textContent='ACR 本组对照';
    jump.replaceChildren(new Option(title,0));

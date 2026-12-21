@@ -139,7 +139,7 @@ partial class Shell
         }
         Rule();Heading("色彩走向");
         Note(ColorSummary());
-        Note("平均色会混合画面中不同物体的颜色。请用过渡页的窄采样带检查同一材质上的冷暖变化。");
+        Note("平均色会混合画面中不同物体的颜色。请用「光影测量」中的窄采样带检查同一材质上的冷暖变化。");
     }
     string ColorSummary()=>string.Join("   →   ",Enumerable.Range(0,7)
         .Where(i=>photo.Bands[i].N>0).Select(i=>Band.Names[i]+"偏"+Band.Describe(photo.Bands[i].Mean).Split(' ')[0]));

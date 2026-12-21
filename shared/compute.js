@@ -424,7 +424,10 @@ function wrapHeadAngle(value){
 function lightGeometry(l){
  const head={};
  for(const [key] of headAxes)if(headAngle(l,key))head[key]=headAngle(l,key);
- return {...head,...(Number.isFinite(l.dist)?{dist:lightDistance(l,0)}:{}),
+ return {...head,...([1,-1].includes(l.returnSide)&&lightTarget(l)==='背景'?{returnSide:l.returnSide,
+     ...(l.returnMix&&[l.returnAngle,l.returnHeight,l.returnMix].every(Number.isFinite)?
+       {returnAngle:l.returnAngle,returnHeight:l.returnHeight,returnMix:l.returnMix}:{})}:{}),
+   ...(Number.isFinite(l.dist)?{dist:lightDistance(l,0)}:{}),
    ...(Number.isFinite(l.aimY)?{aimY:lightAim(l)}:{})};
 }
 // Refine an already detected rim. Direction is local to a limb: the

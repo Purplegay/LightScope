@@ -1,0 +1,78 @@
+﻿LightScope 光谱暗房｜7B 离线模型手动下载说明（Windows 64 位）
+================================================================
+
+使用「深度推理」或「看图调灯」时需要以下文件。只用快速分析可以跳过。
+共需下载 1 个引擎压缩包和 2 个模型文件。每项任选一个网址，已有完整文件可跳过。
+
+已经下载好的，放好文件后双击「仅校验离线大模型.bat」即可。
+它只在本地检查，不联网、不补下载、不改动原文件。读取约 6 GB 文件可能需要一点时间。
+
+一、先确定保存位置
+
+在文件资源管理器地址栏粘贴下面这一行，按回车。
+%USERPROFILE%\.lightscope-vlm
+
+如果文件夹不存在，先打开 %USERPROFILE%，新建文件夹 .lightscope-vlm
+例如 Windows 用户名为 admin 时，完整路径为
+C:\Users\admin\.lightscope-vlm\
+
+便携安装也可以用 LightScope.exe 旁的 vlm 文件夹，程序会优先查找这里。
+请选择一个位置放齐所有文件。已有下载进度时，继续使用原来的文件夹。
+如一键下载脚本仍在运行，请先停止它，避免同时写入同一个文件。
+手动下载时建议先保存到「下载」文件夹，确认完整后再移入目标目录。
+如遇同名未完成文件，请先将它移到别处备份。
+
+二、下载并放置文件
+
+[1] 推理引擎  llama.cpp Vulkan b13435
+官方直链
+https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip
+备用镜像
+https://gh-proxy.com/https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip
+
+ZIP 的 SHA-256
+3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4
+解压 ZIP，将里面的 llama-server.exe 和全部 .dll 文件直接复制到目标目录。
+不要只放 ZIP，也不要在目标目录里再套一层解压出来的文件夹。
+
+[2] 视觉投影模型  mmproj-F16.gguf（约 1.35 GB）
+官方直链
+https://huggingface.co/unsloth/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/mmproj-F16.gguf
+备用镜像
+https://hf-mirror.com/unsloth/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/mmproj-F16.gguf
+
+可保留下载原名，也可改为  mmproj-qwen2.5vl-7b-f16.gguf
+放到目标目录，和 llama-server.exe 同级。
+文件大小为 1,354,163,040 字节。
+SHA-256
+987dd0733033fb5dd9b124d1ca926ae865572e432384eee7618b2eec3e735e17
+
+[3] 7B 主模型  Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf（约 4.68 GB）
+官方直链
+https://huggingface.co/unsloth/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf
+备用镜像
+https://hf-mirror.com/unsloth/Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf
+
+可保留下载原名，也可改为  qwen2.5vl-7b-q4.gguf
+放到目标目录，和 llama-server.exe 同级。
+文件大小为 4,683,072,384 字节。
+SHA-256
+d16776dcd9a28d42758c2958ed3a752aabf20a305252cd64ff2be72b4a78c503
+
+三、核对目录并使用
+
+以下用脚本默认文件名举例。每个模型只放一份，使用下载原名也能识别。
+
+%USERPROFILE%\.lightscope-vlm\
+    llama-server.exe
+    ggml.dll、llama.dll 等压缩包中的全部 DLL 文件
+    mmproj-qwen2.5vl-7b-f16.gguf
+    qwen2.5vl-7b-q4.gguf
+
+建议先在资源管理器中开启「文件扩展名」，避免文件名变成 .gguf.gguf。
+双击「仅校验离线大模型.bat」，确认两个模型都显示「SHA-256 通过」。
+如校验不通过，先核对提示中的路径和文件版本。脚本会保留原文件。
+引擎已解压时只检查 llama-server.exe 是否存在，不逐个校验 DLL。
+如需自动补齐缺失文件或续传未完成的下载，再用「一键检查并下载离线大模型.bat」。
+自动安装引擎时，脚本会先核对 ZIP 的 SHA-256，校验通过后才会解压。
+放好后重新打开 LightScope，在「布光拆解 → 灯位图」中使用「深度推理」。

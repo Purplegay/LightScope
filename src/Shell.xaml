@@ -1,5 +1,5 @@
 <Window x:Class="LightScope.Shell" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LightScope  ·  光影分析室"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="光谱暗房  ·  人像用光与调色"
  Width="1420" Height="900" MinWidth="920" MinHeight="620" WindowStartupLocation="CenterScreen"
  Background="#131417" Foreground="#EAEBEC" FontFamily="Microsoft YaHei UI" FontSize="13"
  UseLayoutRounding="True" AllowDrop="True">
@@ -13,16 +13,16 @@
      <Path Stroke="{StaticResource Accent}" StrokeThickness="1.4" Data="M16,2 L24,17 M30,9 L22,23 M31,23 H14 M18,32 L10,17 M4,25 L12,11 M3,11 H20"/>
      <Ellipse Fill="{StaticResource Accent}" Margin="13"/>
     </Grid>
-    <TextBlock FontFamily="Segoe UI Semibold" FontSize="22" Margin="10,0,24,2" Text="LightScope" VerticalAlignment="Center"/>
+    <TextBlock FontFamily="Segoe UI Semibold" FontSize="22" Margin="10,0,24,2" Text="光谱暗房" VerticalAlignment="Center"/>
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
      <Button Name="Demo" Content="示例" Style="{StaticResource Quiet}" Margin="0,0,10,0"/>
      <Button Name="Report" Content="导出分析" Tag="M4,14 V20 H20 V14 M12,3 V15 M7,8 L12,3 17,8" ToolTip="保存中文报告或界面 PNG" Margin="0,0,10,0"/>
      <Button Name="Open" Content="打开照片" Tag="M3,7 L3,4 10,4 13,7 21,7 21,10 M2,10 L22,10 19,20 5,20 Z" ToolTip="选择单张或多张组照" Style="{StaticResource Primary}"/>
     </StackPanel>
     <Border Width="1" Height="24" Background="#3F424A" Margin="0,0,14,0"/>
-    <Button Name="Lighting" Content="灯阵图" Style="{StaticResource Quiet}" Tag="M4,4 H15 L21,10 H10 Z M12,10 V21 M8,21 H16 M5,14 L8,16 M18,16 L21,14"/>
+    <Button Name="Lighting" Content="布光图" Style="{StaticResource Quiet}" Tag="M4,4 H15 L21,10 H10 Z M12,10 V21 M8,21 H16 M5,14 L8,16 M18,16 L21,14"/>
     <Button Name="LogCurve" Tag="M3,3 V21 H21 M6,17 C16,16 9,6 21,5" Content="VisionLOG" Style="{StaticResource Quiet}"/>
-    <Button Name="Match" Tag="M2,7 L12,2 22,7 12,12 Z M2,12 L12,17 22,12 M2,17 L12,22 22,17" Content="风格迁移" Style="{StaticResource Quiet}" Margin="5,0"/>
+    <Button Name="Match" Tag="M2,7 L12,2 22,7 12,12 Z M2,12 L12,17 22,12 M2,17 L12,22 22,17" Content="参考调色" Style="{StaticResource Quiet}" Margin="5,0"/>
     <TextBlock Name="FileName" FontSize="12" Foreground="#9EA4AF" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="16,0"/>
    </DockPanel>
   </Border>
@@ -56,7 +56,7 @@
       <Grid.RowDefinitions><RowDefinition Height="30"/><RowDefinition/><RowDefinition Height="24"/></Grid.RowDefinitions>
       <DockPanel>
        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock FontWeight="SemiBold" FontSize="15" Text="光影过渡"/>
+        <TextBlock FontWeight="SemiBold" FontSize="15" Text="光影测量"/>
         <TextBlock Margin="12,0,0,0" VerticalAlignment="Center" FontFamily="{StaticResource Digits}"><Run Foreground="#FFBD79">A</Run><Run Foreground="#898E98"> → </Run><Run Foreground="#80D9C3">B</Run></TextBlock>
        </StackPanel>
        <StackPanel x:Name="PlotOptions" Orientation="Horizontal" HorizontalAlignment="Right"/>

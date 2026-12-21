@@ -45,7 +45,7 @@ partial class MatchWindow:Window
         OutZone.MouseLeftButtonDown+=(_,_)=>{holding=true;OutZone.CaptureMouse();ShowImage();};
         OutZone.MouseLeftButtonUp+=(_,_)=>OutZone.ReleaseMouseCapture();
         OutZone.LostMouseCapture+=(_,_)=>{holding=false;ShowImage();};
-        Mode.ItemsSource=new[]{"迁移结果"}.Concat(StyleRender.Names);
+        Mode.ItemsSource=new[]{"调色结果"}.Concat(StyleRender.Names);
         Mode.SelectedIndex=0;
         Mode.SelectionChanged+=(_,_)=>ShowImage();
         Pack.Click+=(_,_)=>Export(true);
@@ -162,7 +162,7 @@ partial class MatchWindow:Window
         Save.IsEnabled=Pack.IsEnabled=true;
         ShowImage();
         Draw(t);
-        Status.Text=t.Flat?"亮度跨度太小，已关闭自动影调匹配。":"已更新   ·   8 位 sRGB   ·   右侧下拉可检查蒙版，导出始终使用迁移结果。";
+        Status.Text=t.Flat?"亮度跨度太小，已关闭自动影调匹配。":"已更新   ·   8 位 sRGB   ·   右侧下拉可检查蒙版，导出始终使用调色结果。";
     }
     void Draw(Transfer t){
         Plot.Children.Clear();
@@ -236,7 +236,7 @@ partial class MatchWindow:Window
     }
     async void Export(bool pack){
         if(transfer==null||image==null||result==null||refs==null)return;
-        var dlg=new SaveFileDialog{Filter=pack?"Photoshop 迁移包|*.zip":"迁移结果|*.png",
+        var dlg=new SaveFileDialog{Filter=pack?"Photoshop 调色包|*.zip":"调色结果|*.png",
             AddToRecent=false,FileName="LightScope-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")};
         if(dlg.ShowDialog(this)!=true)return;
         if(File.Exists(dlg.FileName)){Status.Text="为保护原文件，请使用新文件名。";return;}

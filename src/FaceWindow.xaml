@@ -1,5 +1,5 @@
 <Window x:Class="LightScope.FaceWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="LightScope  ·  面部测光"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="光谱暗房  ·  人像测光"
  Width="1230" Height="886" MinWidth="900" MinHeight="610" WindowStartupLocation="CenterOwner"
  Background="#131417" Foreground="#EAEBEC" FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
  <Window.Resources><ResourceDictionary Source="StudioTheme.xaml"/></Window.Resources>
@@ -10,10 +10,10 @@
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
      <Button Name="Reset" Content="重新估点"/>
      <Button Name="Cancel" Content="取消" Margin="8,0" IsCancel="True"/>
-     <Button Name="Accept" Content="应用到灯阵" Style="{StaticResource Primary}"/>
+     <Button Name="Accept" Content="应用到布光图" Style="{StaticResource Primary}"/>
     </StackPanel>
     <Path Data="M2,9 V2 H9 M15,2 H22 V9 M22,15 V22 H15 M9,22 H2 V15 M7,9 H9 M15,9 H17 M9,15 Q12,18 15,15" Stroke="{StaticResource Accent}" StrokeThickness="2" Width="24" Height="24" VerticalAlignment="Center"/>
-    <TextBlock Text="面部测光" Margin="12,0,24,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="20"/>
+    <TextBlock Text="人像测光" Margin="12,0,24,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="20"/>
     <TextBlock Name="Info" TextTrimming="CharacterEllipsis" Style="{StaticResource Label}"/>
    </DockPanel>
   </Border>

@@ -82,7 +82,7 @@ partial class Shell
 
     string ReportText(){
         var rows=new List<string>{
-            "LightScope   光影分析报告",photo.Name+"   "+photo.Info,$"分析图 {photo.W} × {photo.H}   sRGB 8 bit",
+            "光谱暗房   光影分析报告",photo.Name+"   "+photo.Info,$"分析图 {photo.W} × {photo.H}   sRGB 8 bit",
             "","一   伪色分区",$"0 EV = {zones.Zero:P3} 线性亮度，步长 {zones.Step} EV。统计成片相对值。",
             $"全黑 {photo.Black/(double)photo.Y.Length:P2}    任一通道达到 255  {photo.Clipped/(double)photo.Y.Length:P2}"};
         for(int i=10;i>=0;i--) rows.Add($"#{Zones.Palette[i]:X6}   {zones.Label(i)} EV    {zones.Counts[i]/(double)photo.Y.Length:P2}");

@@ -35,7 +35,7 @@ partial class Shell
             a=saved.A;b=saved.B;radius=saved.R;pinned.AddRange(saved.Pins);Resample();
         }
         ChangeTab(5);DrawMarks();
-        Status.Text=$"组照 {index+1} / {series.Items.Count}   ·   Shift 拖框后回到组照页，按“更新本张”记录选区和采样线。";
+        Status.Text=$"组照 {index+1} / {series.Items.Count}   ·   Shift 拖框后回到「组照分析」，按“更新本张”记录选区和采样线。";
     }
     async void SwitchPhoto(int index){
         if(busy)return;

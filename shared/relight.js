@@ -46,7 +46,10 @@ const migration=(()=>{
        if(token!==generation)return null;
        showStatus('分析光向和人像 · '+(i+1)+' / '+(views.length+1));
        const p=item?prepare(item.img):owner;
-       try{if(await portrait?.segmentImage(p.image))segmented++}catch{}
+       try{
+         if(!item&&portrait&&!portrait.ready())await portrait.start();
+         if(await portrait?.segmentImage(p.image))segmented++;
+       }catch{}
        if(token!==generation)return null;
        try{
          if(!depth)continue;

@@ -86,7 +86,7 @@ partial class Shell
             1=>"中尺度灰度差放大 3 倍。观察形体转折和局部修饰。",
             2=>"相对 5×5 平滑的灰度差放大 5 倍。纹理和压缩伪影都会增强。",
             3=>"Lab D65 的 b*。黄为正、蓝为负，灰为接近零。不代表现场色温。",
-            4=>"沿伪色分区边界画线。线密集处亮度变化快，分区步长在伪色页调整。",
+            4=>"沿伪色分区边界画线。线密集处亮度变化快，分区步长在「曝光伪色」中调整。",
             5=>"红色表示任一通道达到 255，蓝色表示三通道全黑。",
             6=>"白色饱和度最高，黑色为中性。HSV 色彩模型。",
             _=>"点上方按钮切换分析视图。按住空格对比成片。"});
@@ -105,7 +105,7 @@ partial class Shell
         Note(Placement.Compare(study));
         Note(reading.PlacementInfo);
         Add(ActionButton("导出曲线 LUT  ·  .cube",SaveCube,true));
-        Note("使用曲线页当前节点分别映射 RGB。与软件按亮度试拉的结果可能有差异。");
+        Note("使用「调色曲线」的当前节点分别映射 RGB。与软件按亮度试拉的结果可能有差异。");
     }
     void SaveCube(){
         var dialog=new SaveFileDialog{Filter="3D LUT|*.cube",FileName="LightScope",AddToRecent=false};

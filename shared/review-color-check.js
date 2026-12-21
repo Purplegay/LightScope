@@ -1,4 +1,30 @@
 (async()=>{
+ // Equal reference cast, different people. Face protection must not
+ // change the grade outside skin, or bleed from one face into another.
+ {
+   const w=80,h=32,img=new ImageData(w,h),rect=[0,0,w,h],face=new Uint8Array(w*h);
+   const people=[20,60].map((cx,id)=>({id,pose:{cx,cy:14,d:13}}));
+   for(let i=0;i<w*h;i++){
+     img.data.set(i%w<40?[185,120,80,255]:[125,87,69,255],i*4);
+     if(i%w>8&&i%w<32||i%w>48&&i%w<72)face[i]=255;
+   }
+   const mask={w,h,rect,masks:[null,null,new Uint8Array(w*h),face]};
+   const before=img.data.slice();
+   for(const levels of [[100,0],[0,100],[50,0]]){
+     colorTransfer.setPeople(img,people,mask,levels);
+     const out=new ImageData(w,h);
+     for(let j=0;j<out.data.length;j+=4)out.data.set([90,110,130,255],j);
+     colorTransfer.protect(img,img,out);
+     const chroma=x=>{const j=4*(14*w+x);return out.data[j]-out.data[j+2]};
+     if(Math.abs(chroma(20)-(-40+1.45*levels[0]))>1||Math.abs(chroma(60)-(-40+.96*levels[1]))>1||chroma(40)!==-40)
+       throw Error('Skin protection crossed the face boundary');
+     const reduced=new ImageData(4,4);reduced.data.fill(110);
+     const cropped=reviewFit.resize(img,[50,4,70,24],4);
+     colorTransfer.protect(img,cropped,reduced,[50,4,70,24]);
+     if((reduced.data[0]>reduced.data[2])!==!!levels[1])throw Error('Cropped skin alignment');
+   }
+   if(img.data.some((v,i)=>v!==before[i]))throw Error('Skin edits modified source');
+ }
  const make=(target,flip)=>{
   const im=new ImageData(192,128);
   for(let y=0;y<128;y++)for(let x=0;x<192;x++){

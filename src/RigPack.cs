@@ -112,7 +112,7 @@ print('LightScope ready:', scene.name)
             SaveFile("FaceNormals.png",s=>MatchPackage.Png(s,face.Surface.Map));
         }
         TextFile("复拍步骤.txt",$"""
-LightScope 1.7    {origin}
+光谱暗房 1.7    {origin}
 {study.Info}
 参考区域的亮度证据与初始建议
 {hint.Evidence}

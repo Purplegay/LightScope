@@ -42,6 +42,29 @@ const timeout=setTimeout(()=>{console.log('timeout');chrome.kill();process.exit(
  await wait(700);console.log(await js('document.title+" "+document.body.innerText.slice(0,250)'));
 
  const assert=require('node:assert/strict');
+const checkSlides=async()=>{
+ assert.equal(await js(fs.readFileSync(path.join(__dirname,'slides-check.js'),'utf8')),true);
+ assert.deepEqual(errors,[]);
+ console.log('PASS nine-step ACR replay, palette, ordinary curves, paper, skin, navigation and restore');
+};
+if(process.argv.includes('--slides')){await checkSlides();return}
+const samples=process.argv.indexOf('--portraits');
+if(live&&samples>=0){
+ const input=process.argv[samples+1],script=fs.readFileSync(path.join(__dirname,'portrait-benchmark.js'),'utf8');
+ const rows=[],filter=new Set((process.argv[samples+2]||'').split(',').filter(Boolean));
+ const files=fs.readdirSync(input).filter(f=>/\.(png|jpe?g)$/i.test(f)).sort();
+ assert.ok(files.length,'No portrait samples');
+ for(const file of files){
+   const data=fs.readFileSync(path.join(input,file));
+   const fit=filter.has('*')||filter.has(path.parse(file).name);
+   const row=await js('('+script+')("'+data.toString('base64')+'",'+fit+')');
+   rows.push({file,sha256:require('crypto').createHash('sha256').update(data).digest('hex'),...row});
+   console.log(file,row.faces,row.quick.map(q=>q[1]),row.fit?.map(q=>q[1]));
+   fs.writeFileSync(path.join(name,'angles.json'),JSON.stringify(rows,null,2));
+ }
+ assert.deepEqual(errors,[]);
+ return;
+}
 if(process.argv.includes('--edits')){
  assert.equal(await js(fs.readFileSync(path.join(__dirname,'edit-check.js'),'utf8')),true);
  assert.deepEqual(errors,[]);
@@ -801,6 +824,7 @@ console.log('PASS light reversal, colour-only preview, cropped lighting, referen
    assert.ok(Math.abs(trial.strong[2]-trial.strong[1]-20)<=2,JSON.stringify(trial));
  }
  console.log('PASS local pink, subtle blue highlights, neutral whites and warm transitions on mirrored and single inputs');
+ await checkSlides();
  if(errors.length)throw Error(errors[0]);
  console.log('PASS');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{clearTimeout(timeout);service?.stdin.end('stop\n');chrome.kill()});

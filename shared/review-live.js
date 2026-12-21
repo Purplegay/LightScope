@@ -1,5 +1,45 @@
 (async()=>{
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
+// Verify the same geometry that "apply" passes to the live studio.
+{
+ const wall={role:'背景',modifier:'洗墙灯',angle:180,height:12,ev:.65,dist:1.05,hex:'#FFFFFF',returnSide:1};
+ const reflected={...wall,returnMix:.35,returnAngle:105,returnHeight:0};
+ if(lightGeometry(reflected).returnHeight!==0||lightGeometry(reflected).returnAngle!==105||
+    lightGeometry(reflected).returnMix!==.35)throw Error('Reflector direction lost');
+ if(lightGeometry(wall).returnSide!==1||lightGeometry({...wall,returnSide:-1}).returnSide!==-1||lightGeometry({...wall,role:'主灯'}).returnSide)
+   throw Error('White sweep return lost or applied to the key');
+ const stage=await studio3d.openReview(72,96,false,null,null,null);
+ try{
+   const response=lamp=>{
+     const a=stage.render([{...lamp,returnSide:0}],false).data;
+     const b=stage.render([lamp],false).data;
+     let gain=0;
+     for(let i=0;i<a.length;i+=4)if(stage.foreground(i))gain+=b[i]-a[i];
+     return gain;
+   };
+   if(response(reflected)<=0||response({...reflected,headYaw:180})||response({...reflected,hex:'#000000'}))
+     throw Error('Directional return independent of the wall');
+   if(response(wall)<=0||response({...wall,headYaw:180})||response({...wall,hex:'#000000'}))
+     throw Error('White sweep response inconsistent with incident light');
+ }finally{stage.close()}
+}
+// Material return must track the source, and resetting it must restore the original frame.
+{
+ const stage=await studio3d.openReview(72,96,false,null,null,null);
+ try{
+   const plan=[-110,110].map(angle=>({role:'轮廓',modifier:'条形柔光箱',angle,height:12,ev:0,dist:1.5,hex:'#FFFFFF'}));
+   const material={gain:1,tint:[1,.8,.7],bounce:.2};
+   const profile={wall:material,floor:material,cloth:material};
+   const changed=lamps=>{
+     const base=stage.render(lamps,false).data;
+     const lit=stage.render(lamps,false,profile).data;
+     const reset=stage.render(lamps,false).data;
+     if(reset.some((v,i)=>v!==base[i]))throw Error('Material response survived reset');
+     return lit.some((v,i)=>v!==base[i]);
+   };
+   if(!changed(plan)||changed(plan.map(l=>({...l,hex:'#000000'}))))throw Error('Material return independent of incident light');
+ }finally{stage.close()}
+}
 const logs=[],fetch0=window.fetch;
 window.fetch=async(...args)=>{const res=await fetch0(...args);if(String(args[0]).includes('chat'))logs.push(res.status);return res};
 const button=id=>$('deepReview').querySelector('[data-review="'+id+'"]');
@@ -27,7 +67,8 @@ const test=async light=>{
    button('apply').click();applied=!!deepReview.applied(light);
    if(light){
      const expected=deepReview.applied(true).best;
-     const v=await studio3d.openReview(expected.image.width,expected.image.height,false);
+     const v=await studio3d.openReview(expected.image.width,expected.image.height,false,
+       deepReview.surface(),rigState.floorProfile,rigState.backdrop,portrait?.layout?.());
      try{
        const appliedFrame=v.render(rigState.lights);
        if(expected.image.data.some((v,i)=>v!==appliedFrame.data[i]))throw Error('Preview does not match applied lights');
@@ -77,6 +118,32 @@ const test=async light=>{
    const ten=Array.from({length:10},(_,i)=>({...lamp,angle:i*36-170,ev:-3}));
    if(!v.render(ten,true).data.some((n,i)=>i%4!==3&&n>40))throw Error('Ten light render');
  }finally{v.close()}
+}
+// Two independently projected heads must be measured under the same
+// light. Run a known-angle round trip from a perturbed single-lamp rig.
+{
+ const layout=[-.38,.38].map((x,id)=>({id,x,y:1.56,z:0,yaw:id?-.22:.22,pitch:0,roll:0}));
+ const view=await studio3d.openReview(96,80,false,null,null,null,layout);
+ try{
+   const indices=layout.map(({id})=>{
+     const [x,y]=view.projectFace(0,1.54,.163,id);
+     const j=4*(Math.floor(y)*96+Math.floor(x));
+     if(!view.foreground(j,id)||view.foreground(j,1-id))throw Error('Cross-person projection');
+     return j;
+   });
+   const key={role:'主灯',ev:0,angle:36,height:25,hex:'#FFF4F2',aimY:1.56,modifier:'八角柔光箱'};
+   const target=view.render([key],false).data;
+   const score=plan=>{
+     const d=view.render(plan,false).data;
+     const error=indices.reduce((v,j)=>v+Math.abs(target[j]-d[j]),0);
+     const global=d.reduce((v,x,j)=>v+Math.abs(x-target[j]),0)/d.length;
+     return {plan,portrait:{parts:[1,2,3],error},error:error+global};
+   };
+   let current=score([{...key,angle:38}]);
+   const initial=current.error;
+   await lightingSearch.refineFaces(()=>current,score,q=>{current=q},async()=>{});
+   if(!initial||current.error!==0||current.plan[0].angle!==36)throw Error('Known-angle refinement failed');
+ }finally{view.close()}
 }
 // Isolate each emitter on the very surfaces measured by the review.
 // This rig assumes the standard 2.4 m backdrop. The default still life's
@@ -130,6 +197,126 @@ try{
    if(check.error!==0||!['面部','服装','左背景','右轮廓'].every(name=>check.rows.some(q=>q.name===name)))throw Error('Regional alignment failed');
    if(!(score(view.render([{...plan[0],angle:60}])).error>0))throw Error('No effect on projected surface');
  }finally{view.close()}
+ // A close crop puts the chin below the narrow key's footprint. Changing
+ // the receiving coordinates should recover skin without lighting the shirt.
+ const closeMasks=masks.map(a=>a.slice());
+ for(let i=0;i<n;i++)if(closeMasks[4][i]&&i<w*66){
+   closeMasks[4][i]=0;closeMasks[3][i]=255;
+ }
+ const close=reviewSurface.estimate(grid,{...seg,masks:closeMasks},sample,rect);
+ const crop=await studio3d.openReview(w,h,false,close);
+ try{
+   const key=[{role:'主灯',modifier:'束光筒/裸灯',angle:10,height:16,aimY:1.56,dist:1.8,ev:-1,hex:'#FFFFFF'}];
+   const p={cloth:{gain:.65,bounce:.2,tint:[1,.8,.7]}};
+   const adjusted={...p,face:{frame:[-.05,1.1,.015,.24],gain:1}};
+   const plain=crop.render(key,false),skinOnly=crop.render(key,false,{face:adjusted.face});
+   if(!close.groups.get('面部').some(j=>skinOnly.data[j]>plain.data[j]+20))throw Error('Skin requires garment fit');
+   const base=crop.render(key,false,p),lit=crop.render(key,false,adjusted);
+   const delta=j=>lit.data[j]-base.data[j];
+   const lower=close.groups.get('面部').filter(j=>j>4*w*45);
+   if(!lower.length||lower.reduce((s,j)=>s+delta(j),0)<20*lower.length)throw Error('Close-up skin underlit');
+   for(const name of ['左背景','右背景','服装']){
+     if(close.groups.get(name).some(j=>[0,1,2].some(k=>delta(j+k))))throw Error('Face light leaked to '+name);
+   }
+   if(crop.render(key,false,p).data.some((v,i)=>base.data[i]!==v))throw Error('Face correction survived reset');
+ }finally{crop.close()}
+ // Exercise the actual silhouette mask, including independent lamp muting.
+ const hairMasks=closeMasks.map(a=>a.slice());
+ for(let y=13;y<37;y++)for(let x=14;x<=38;x++)if(x<20||x>32){
+   const i=y*w+x;hairMasks[3][i]=0;hairMasks[1][i]=255;
+ }
+ const hairMesh=reviewSurface.estimate(grid,{...seg,masks:hairMasks},sample,rect);
+ const hairView=await studio3d.openReview(w,h,false,hairMesh);
+ try{
+   const lamps=[-125,125].map(angle=>({role:'轮廓',modifier:'八角柔光箱',angle,height:18,ev:0,dist:2,hex:'#FFFFFF'}));
+   const face={frame:[0,1.1,0,.25],gain:1};
+   const profile={face,fringe:[[.7,.6,.5],[.5,.6,.7]]};
+   for(const off of [-1,0,1]){
+     const plan=lamps.map((l,i)=>i===off?{...l,hex:'#000000'}:l);
+     const base=hairView.render(plan,false,{face}),lit=hairView.render(plan,false,profile);
+     const changed=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(c=>base.data[j+c]!==lit.data[j+c]));
+     if(['面部','服装','左背景','右背景'].some(changed))throw Error('Hair response crossed a material boundary');
+     if(changed('左轮廓')!==(off!==0)||changed('右轮廓')!==(off!==1))throw Error('Hair response ignored rear lamp');
+     for(const side of [-1,1]){
+       const rimDetail={side,span:Math.tan(49*Math.PI/360)/h,reference:.4,outer:[.5,.45,.4],skin:[.6,.42,.36],balance:.1};
+       const adjusted=hairView.render(plan,false,{...profile,rimDetail});
+       const differs=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(k=>lit.data[j+k]!==adjusted.data[j+k]));
+       const opposite=side>0?'左轮廓':'右轮廓';
+       if([opposite,'左背景','右背景','服装'].some(differs))throw Error('Local rim changed protected samples');
+       if(differs(side>0?'右轮廓':'左轮廓')!==(off!==(side>0?1:0)))throw Error('Local rim ignored source state');
+       if(off===(side>0?1:0)&&adjusted.data.some((v,i)=>v!==lit.data[i]))throw Error('Rim balance survived mute');
+     }
+     if(hairView.render(plan,false,{face}).data.some((v,i)=>v!==base.data[i]))throw Error('Fringe response survived reset');
+     const bare=hairView.render(plan,false,{}),bareLit=hairView.render(plan,false,{fringe:profile.fringe});
+     const bareDiff=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(c=>bare.data[j+c]!==bareLit.data[j+c]));
+     if(['面部','服装','左背景','右背景'].some(bareDiff))throw Error('Standalone fringe crossed a material boundary');
+     if(bareDiff('左轮廓')!==(off!==0)||bareDiff('右轮廓')!==(off!==1))throw Error('Standalone fringe ignored rear lamp');
+     const cheekProf={cheek:[[.5,.4,.35],[.35,.4,.5]]};
+     const cheekLit=hairView.render(plan,false,cheekProf);
+     const cheekDiff=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(c=>bare.data[j+c]!==cheekLit.data[j+c]));
+     if(['服装','左背景','右背景'].some(cheekDiff))throw Error('Cheek wrap crossed a material boundary');
+     const facePts=hairMesh.groups.get('面部');
+     const leftCheek=facePts.some(j=>hairMesh.cheek[j/4]<-.3&&cheekLit.data[j+1]>bare.data[j+1]);
+     const rightCheek=facePts.some(j=>hairMesh.cheek[j/4]>.3&&cheekLit.data[j+1]>bare.data[j+1]);
+     if(leftCheek!==(off!==0)||rightCheek!==(off!==1))throw Error('Cheek wrap ignored rear lamp');
+     if(hairView.render(plan,false,{}).data.some((v,i)=>v!==bare.data[i]))throw Error('Cheek wrap survived reset');
+   }
+ }finally{hairView.close()}
+ // A steep but connected depth ramp leaves a segmented skin column
+ // without triangles. Cover only the last drawable half-cell on the lit side.
+ const ramp=sm.slice();
+ for(const x of [14,38])for(let y=41;y<=53;y++){
+   ramp[y*w+x]-=.08*Math.min(4,y-40,54-y);
+ }
+ const broken=reviewSurface.estimate({...grid,sm:ramp},{...seg,masks:closeMasks},sample,rect);
+ const brokenView=await studio3d.openReview(w,h,false,broken);
+ try{
+   const plan=[-125,125].map(angle=>({role:'轮廓',modifier:'八角柔光箱',angle,height:18,ev:0,dist:2,hex:'#FFFFFF'}));
+   for(const side of [-1,1]){
+     const i=w*47+(side<0?15:37);
+     if(close.rimGap.some(Boolean)||broken.rimGap[i]!==side||broken.triangles.includes(i+side))throw Error('Depth gap not isolated');
+     const rimDetail={side,span:Math.tan(49*Math.PI/360)/h,reference:.01,outer:[.5,.45,.4],skin:[.6,.42,.36],balance:0};
+     const profile={face:{frame:[0,1.1,0,.25],gain:1},fringe:[[0,0,0],[0,0,0]],rimDetail};
+     const fill={...profile,rimDetail:{...rimDetail,closeGap:true}};
+     const before=brokenView.render(plan,false,profile),after=brokenView.render(plan,false,fill);
+     if(after.data[i*4+1]<=before.data[i*4+1])throw Error('Skin gap remains dark');
+     for(const name of [side<0?'右轮廓':'左轮廓','左背景','右背景','服装']){
+       if(broken.groups.get(name).some(j=>[0,1,2].some(k=>before.data[j+k]!==after.data[j+k])))throw Error('Depth gap leaked to '+name);
+     }
+     const off=plan.filter(l=>l.angle*side<0);
+     const muted=brokenView.render(off,false,fill),plain=brokenView.render(off,false,profile);
+     if(muted.data.some((v,j)=>v!==plain.data[j]))throw Error('Depth gap remained lit');
+   }
+ }finally{brokenView.close()}
+ // A horizontal skin step leaves the lower half of the inner overhang pixel
+ // exposed to the backdrop. Cover only that half-cell on the illuminated side.
+ const shelfMasks=closeMasks.map(a=>a.slice());
+ for(let y=55;y<=59;y++)for(const x of [14,15,37,38]){
+   const i=y*w+x;shelfMasks[0][i]=255;shelfMasks[3][i]=0;
+ }
+ const shelf=reviewSurface.estimate(grid,{...seg,masks:shelfMasks},sample,rect);
+ const flatShelf={...shelf,rimLift:new Float32Array(n)};
+ const shelfView=await studio3d.openReview(w,h,false,shelf);
+ const flatView=await studio3d.openReview(w,h,false,flatShelf);
+ try{
+   const plan=[-125,125].map(angle=>({role:'轮廓',modifier:'八角柔光箱',angle,height:18,ev:0,dist:2,hex:'#FFFFFF'}));
+   for(const side of [-1,1]){
+     const i=w*54+(side<0?15:37);
+     if(shelf.rimLift[i]!==-1)throw Error('Skin lower edge not marked');
+     const rimDetail={side,span:Math.tan(49*Math.PI/360)/h,reference:.01,outer:[.5,.45,.4],skin:[.6,.42,.36],balance:0};
+     const base={face:{frame:[0,1.1,0,.25],gain:1},fringe:[[0,0,0],[0,0,0]]};
+     const lit=shelfView.render(plan,false,{...base,rimDetail});
+     const flat=flatView.render(plan,false,{...base,rimDetail});
+     if(lit.data[i*4+1]<=flat.data[i*4+1])throw Error('Skin lower edge remained dark');
+     const plain=shelfView.render(plan,false,base);
+     for(const name of [side<0?'右轮廓':'左轮廓','左背景','右背景','服装']){
+       if(shelf.groups.get(name).some(j=>[0,1,2].some(k=>plain.data[j+k]!==lit.data[j+k])))throw Error('Skin lower edge leaked to '+name);
+     }
+     const off=plan.filter(l=>l.angle*side<0);
+     const muted=shelfView.render(off,false,{...base,rimDetail}),ref=shelfView.render(off,false,base);
+     if(muted.data.some((v,j)=>v!==ref.data[j]))throw Error('Skin lower edge remained lit');
+   }
+ }finally{shelfView.close();flatView.close()}
  // Project a dark upper fold above a light hem. Geometry may change
  // only on cloth; validate the actual response with and without return.
  const band=new ImageData(w,h);

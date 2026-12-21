@@ -2,13 +2,13 @@ namespace LightScope;
 partial class Shell
 {
     static readonly (string Name,string Title,string Code,string Lines)[] pages=[
-        ("伪色","曝光分区","EXPOSURE","M12,2 A10,10 0 1 0 12,22 A10,10 0 1 0 12,2 M12,2 V22 M16,5 V19 M19,8 V16"),
-        ("过渡","光影过渡","PROFILE","M2,18 L7,18 10,5 14,19 17,10 22,10"),
-        ("曲线","曲线推测","CURVES","M3,3 V21 H21 M6,17 C16,16 9,6 21,5 M10,11 L13,11 13,14 10,14 Z"),
-        ("色彩","色彩倾向","COLOR","M12,2 A6,6 0 1 0 12,14 A6,6 0 1 0 12,2 M7,9 A6,6 0 1 0 7,21 A6,6 0 1 0 7,9 M17,9 A6,6 0 1 0 17,21 A6,6 0 1 0 17,9"),
-        ("PS","Photoshop 复现","LAYERS","M2,7 L12,2 22,7 12,12 Z M2,12 L12,17 22,12 M2,17 L12,22 22,17"),
-        ("组照","组照分析","SERIES","M2,4 H10 V12 H2 Z M14,4 H22 V9 H14 Z M14,13 H22 V20 H14 Z M2,16 H10 V20 H2 Z"),
-        ("工具","测量工具","SCOPES","M3,6 H7 M11,6 H21 M3,12 H14 M18,12 H21 M3,18 H6 M10,18 H21 M7,4 H11 V8 H7 Z M14,10 H18 V14 H14 Z M6,16 H10 V20 H6 Z")
+        ("曝光伪色","曝光伪色","EXPOSURE","M12,2 A10,10 0 1 0 12,22 A10,10 0 1 0 12,2 M12,2 V22 M16,5 V19 M19,8 V16"),
+        ("光影测量","光影测量","PROFILE","M2,18 L7,18 10,5 14,19 17,10 22,10"),
+        ("调色曲线","调色曲线","CURVES","M3,3 V21 H21 M6,17 C16,16 9,6 21,5 M10,11 L13,11 13,14 10,14 Z"),
+        ("色彩分析","色彩分析","COLOR","M12,2 A6,6 0 1 0 12,14 A6,6 0 1 0 12,2 M7,9 A6,6 0 1 0 7,21 A6,6 0 1 0 7,9 M17,9 A6,6 0 1 0 17,21 A6,6 0 1 0 17,9"),
+        ("PS 图层","Photoshop 图层建议","LAYERS","M2,7 L12,2 22,7 12,12 Z M2,12 L12,17 22,12 M2,17 L12,22 22,17"),
+        ("组照分析","组照分析","SERIES","M2,4 H10 V12 H2 Z M14,4 H22 V9 H14 Z M14,13 H22 V20 H14 Z M2,16 H10 V20 H2 Z"),
+        ("测量工具","测量工具","SCOPES","M3,6 H7 M11,6 H21 M3,12 H14 M18,12 H21 M3,18 H6 M10,18 H21 M7,4 H11 V8 H7 Z M14,10 H18 V14 H14 Z M6,16 H10 V20 H6 Z")
     ];
     void ShowNavigation(){
         if(Tabs.Children.Count==pages.Length && PageCode.Text==pages[tab].Code)return;

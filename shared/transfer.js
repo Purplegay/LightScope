@@ -10,6 +10,44 @@ const colorTransfer=(()=>{
  // Cache just one fit per live source. The weak key releases the full-size field
  // on photo changes. Changes to crops, masks or references produce a new fit.
  const fields=new WeakMap();
+ const protections=new WeakMap();
+ function setPeople(img,people,mask,strengths){
+   if(!people){protections.delete(img);return}
+   const {w,h,rect,masks:[,,body,face]}=mask,[l,t,r,b]=rect;
+   const data=new Uint8ClampedArray(w*h);
+   for(let i=0;i<data.length;i++){
+     if(!face[i]&&!body[i])continue;
+     const x=l+(i%w+.5)*(r-l)/w,y=t+(Math.floor(i/w)+.5)*(b-t)/h;
+     let choice=-1,nearest=Infinity;
+     for(const {pose:p,id} of people){
+       const dx=(x-p.cx)/p.d,dy=(y-p.cy)/p.d;
+       const dist=face[i]>=body[i]?Math.hypot(dx,(dy-.3)*.8):dy>.6?Math.hypot(dx,(dy-1.4)*.23):Infinity;
+       if(dist<nearest){choice=id;nearest=dist}
+     }
+     if(choice>=0&&nearest<(face[i]>=body[i]?1.7:4.2))data[i]=Math.min(255,body[i]+face[i])*strengths[choice]/100;
+   }
+   protections.set(img,{rect,w,h,data});
+ }
+ function protect(img,input,out,area){
+   const mask=protections.get(img);
+   if(!mask)return out;
+   const [l,t,r,b]=area||[0,0,img.width,img.height],{width:w,height:h,data:d}=out;
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const amount=probability(mask,mask.data,l+(x+.5)*(r-l)/w-.5,t+(y+.5)*(b-t)/h-.5);
+     if(!amount)continue;
+     const j=4*(y*w+x),src=input.data;
+     // Keep the grade's luminance while interpolating chroma. Scale the
+     // original colour differences together when close to gamut limits.
+     const y0=.2126*src[j]+.7152*src[j+1]+.0722*src[j+2],y1=.2126*d[j]+.7152*d[j+1]+.0722*d[j+2];
+     let gamut=1;
+     for(let k=0;k<3;k++){
+       const diff=src[j+k]-y0;
+       if(diff)gamut=Math.min(gamut,(diff>0?255-y1:-y1)/diff);
+     }
+     for(let k=0;k<3;k++)d[j+k]+=amount*(y1+gamut*(src[j+k]-y0)-d[j+k]);
+   }
+   return out;
+ }
  function rememberSkin(img,result){
    const {w,h,rect,masks:[,,body,face]}=result;
    const data=Uint8ClampedArray.from(body,(v,i)=>v+face[i]);
@@ -353,7 +391,7 @@ const colorTransfer=(()=>{
        data[j+3]=d[j+3];
      }
      recover(p.image,out,luma,match,k);
-     return out;
+     return protect(p.image,p.image,out);
    }
    const delta=field(p,model),tone=model.tone;
    for(let i=0,j=0,u=0;i<k.length;i++,j+=4,u+=3){
@@ -363,7 +401,7 @@ const colorTransfer=(()=>{
      data[j+2]=d[j+2]+y+colorScale*delta[u+2];
      data[j+3]=d[j+3];
    }
-   return out;
+   return protect(p.image,p.image,out);
  }
  function evidence(){
    const {src}=current(),b=currentRef(),target=profile(b.img,area(b.img,null,b.crop));
@@ -381,5 +419,5 @@ const colorTransfer=(()=>{
      '<table style="width:100%;font-variant-numeric:tabular-nums"><tbody><tr><td>亮度</td><td>A 原片</td><td>B 参考</td></tr>'+grid+'</tbody></table>'+
      '<p>肤色权重　A '+fraction(src)+'（'+label(src)+'） · B '+fraction(target)+'（'+label(target)+'）。颜色估计可能包含相近的物体。</p>';
  }
- return {area,recover,restorePaper,rememberSkin,profile,fit,current,render,evidence};
+ return {setPeople,protect,protection:img=>protections.get(img),area,recover,restorePaper,rememberSkin,profile,fit,current,render,evidence};
 })();

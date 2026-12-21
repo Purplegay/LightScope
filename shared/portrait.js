@@ -254,10 +254,31 @@
      }
    }
    const dec=decomposeLights(sh.coeffs,rimHints);
-   return {...dec,fit:sh.fit,count:sh.count,probe:renderLightProbeDataUrl(sh.coeffs,72),source:'3D 面部 RGB 球谐'};
+   return {...dec,diffuse:portraitBearing.solve(samples),fit:sh.fit,count:sh.count,probe:renderLightProbeDataUrl(sh.coeffs,72),source:'3D 面部 RGB 球谐'};
+ }
+ function measurePerson(a,id){
+   const pts=a.result.faces[id],points=[...[pts[468],pts[473]].sort((x,y)=>x[0]-y[0]),pts[1]];
+   const shLight=estimateFaceSH({...a,face:id});
+   return {id,points,shLight,reading:readFace(points,shLight,false),pose:portraitGroup.pose(points,a.result.rect),
+     report:{points,manual:false,faces:a.result.faces.length,retried:a.result.retryIds.includes(id)}};
+ }
+ function people(){
+   const a=state();
+   if(!a?.people)return null;
+   const w=portraitGroup.weights(a.group);
+   return a.people.map((p,i)=>({...p,weight:w[i]}));
+ }
+ function syncSkin(a){
+   colorTransfer.setPeople(photo.image,a.people,a.result,a.group.skin);
  }
  function pickFace(n){
    const a=state();a.face=n;marker=-1;
+   if(a.people){
+     const p=a.people[n];
+     Object.assign(a,{points:p.points,reading:p.reading,shLight:p.shLight,manual:p.report.manual});
+     if(a.mask===10)refreshMask();
+     return;
+   }
    const pts=a.result.faces[n];
    a.points=pts?[...[pts[468],pts[473]].sort((x,y)=>x[0]-y[0]),pts[1]]:[null,null,null];
    a.manual=false;a.shLight=pts?estimateFaceSH(a):null;a.reading=readFace(a.points,a.shLight);
@@ -282,16 +303,19 @@
  }
  async function start(){
    bindTint();
-   if(state())return;
+   if(state())return state().pending;
+   colorTransfer.setPeople(photo.image,null);
    const a=current={owner:photo,key:key(),mask:3,status:'正在载入本地模型…'};
    marker=-1;
+   let finish;
+   a.pending=new Promise(resolve=>{finish=resolve});
    try{
      if(!engine)engine=init().catch(e=>{engine=null;throw e});
      const {face,segment,type,contours,triangles,exclude}=await engine;
-     if(state()!==a)return;
+     if(state()!==a){finish();return}
      if(page===8&&$('aiBusy'))$('aiBusy').textContent='正在定位五官与分离人像…';
      await new Promise(resolve=>setTimeout(resolve,35));
-     if(state()!==a)return;
+     if(state()!==a){finish();return}
      const rect=lightingRect()||[0,0,photo.w,photo.h],[l,t,r,b]=rect;
      if(Math.min(r-l,b-t)<32)throw Error('tiny');
      const input=crop(rect,1024),segInput=crop(rect,512);
@@ -309,9 +333,10 @@
        const classes=seg.categoryMask.getAsUint8Array().slice();
        const masks=seg.confidenceMasks.map(m=>Uint8ClampedArray.from(m.getAsFloat32Array(),v=>v*255));
        const result={type,faces,faces3d,contours,triangles,exclude,rect,w:seg.categoryMask.width,h:seg.categoryMask.height,masks,classes};
-       if(!faces.length){
-         const c=portraitFit.cluster(result);
-         if(c){
+       result.retryIds=[];
+       for(const c of portraitFit.clusters(result).slice(0,6)){
+         if(faces.length>=4)break;
+         if(c.size>=20&&!faces.some(f=>Math.hypot(f[1][0]-c.x,f[1][1]-c.y)<.62*c.size)){
            const x0=Math.max(l,round(c.x-1.25*c.size)),x1=Math.min(r,round(c.x+1.25*c.size));
            const y0=Math.max(t,round(c.y-1.4*c.size)),y1=Math.min(b,round(c.y+1.1*c.size));
            const zoom=crop([x0,y0,x1,y1],768),dx=x1-x0,dy=y1-y0;
@@ -321,6 +346,8 @@
                const pts2d=f.map(p=>[clamp(round(x0+p.x*dx),l,r-1),clamp(round(y0+p.y*dy),t,b-1)]);
                const width=span({pts2d});
                if(width<.18*c.size||width>.95*c.size||Math.hypot(pts2d[1][0]-c.x,pts2d[1][1]-c.y)>.52*c.size)continue;
+               if(faces.some(f=>Math.hypot(f[1][0]-pts2d[1][0],f[1][1]-pts2d[1][1])<.8*width))continue;
+               result.retryIds.push(faces.length);
                faces.push(pts2d);
                faces3d.push(f.map(p=>[(x0-l+p.x*dx)/(r-l),(y0-t+p.y*dy)/(b-t),p.z*dx/(r-l)]));
                result.retried=true;break;
@@ -332,6 +359,12 @@
        if(!box)segments.set(photo.image,result);
        colorTransfer.rememberSkin(photo.image,result);
        a.result=result;
+       if(faces.length>1){
+         a.group=portraitGroup.init(photo.image,result);
+         a.people=faces.map((_,id)=>measurePerson(a,id));
+         a.layout=portraitGroup.layout(a.people,rect);
+         syncSkin(a);
+       }else colorTransfer.setPeople(photo.image,null);
      }finally{seg.close();input.width=segInput.width=1}
      pickFace(0);a.zone=!faces.length;
      if(a.result.regions[3].fraction===0)a.mask=6;
@@ -340,14 +373,15 @@
      console.error('Local vision',e);a.result=null;
      a.error=e.message==='tiny'?'选区太小，请放大选区。':'模型无法运行。请尝试新版浏览器，或继续用手动测光和亮度蒙版。';
    }
+   finish();
    if(state()===a&&page===8){mode='定位';refresh()}
  }
 
- function readFace(points,shLight=null){
+ function readFace(points,shLight=null,manual=current.manual){
    if(points.some(p=>!p))return null;
    const [left,right,nose]=points,dx=right[0]-left[0],dy=right[1]-left[1],span=Math.hypot(dx,dy);
    const compact=span<24;
-   if((compact&&!portraitFit.supportsSmall(current.result,points,span,current.manual))||dx<.60*span)return {error:'眼距偏小或标记顺序异常，请重新定位双眼。'};
+   if((compact&&!portraitFit.supportsSmall(current.result,points,span,manual))||dx<.60*span)return {error:'眼距偏小或标记顺序异常，请重新定位双眼。'};
    const mid=[(left[0]+right[0])/2,(left[1]+right[1])/2];
    const offset=(p,x,y)=>[round(p[0]+dx*x-dy*y),round(p[1]+dy*x+dx*y)];
    const side=(nose[0]-mid[0])*dx+(nose[1]-mid[1])*dy;
@@ -399,13 +433,14 @@
    const agreed=votes.filter(Boolean);
    let direction=agreed.length>=2&&new Set(agreed).size===1?agreed[0]:0;
    if(!direction&&shLight?.lights?.length&&Math.abs(shLight.mainAngle)>=12)direction=Math.sign(shLight.mainAngle);
-   return {shades,glints,votes,direction,compact,span:round(span),shLight};
+   const bearing=manual?null:portraitBearing.estimate(shLight,shades,span);
+   return {shades,glints,votes,direction,compact,span:round(span),shLight,bearing};
  }
  function overlay(w,h){
    const a=state();
    if(!a?.result)return '';
    const xy=([x,y])=>[x*w/photo.w,y*h/photo.h];
-   let s='';
+   let s=a.people?portraitGroup.overlay(a,xy):'';
    if(!a.manual&&a.mesh){
      for(const p of a.result.faces[a.face]||[]){
        const [x,y]=xy(p);
@@ -426,11 +461,22 @@
  }
  function adjust(p){
    const a=state();if(!a?.result)return;
+   if(marker<0&&a.people){
+     const i=portraitGroup.nearest(a.people,...p);
+     if(i>=0)action('face'+i);
+     return;
+   }
    if(marker<0){toast('先选择画面左眼、右眼或鼻尖，再点按照片');return}
    const [l,t,r,b]=a.result.rect;
    if(p[0]<l||p[1]<t||p[0]>=r||p[1]>=b){toast('请在当前分析范围内定位');return}
    a.points[marker]=p;
-   deepReview.invalidateLighting();a.manual=true;marker=-1;a.reading=readFace(a.points,a.shLight);refresh();
+   deepReview.invalidateLighting();a.manual=true;marker=-1;a.reading=readFace(a.points,a.shLight);
+   if(a.people){
+     const q=a.people[a.face];q.report.manual=true;q.reading=a.reading;
+     q.pose=portraitGroup.pose(a.points,a.result.rect);
+     a.quick=null;a.layout=portraitGroup.layout(a.people,a.result.rect);syncSkin(a);
+   }
+   refresh();
  }
  const act=(text,key,on=false)=>htmlBtn(text,'ai-'+key,on);
  const dir=x=>x<0?'画面左':x>0?'画面右':'未定';
@@ -438,7 +484,7 @@
    const {faces}=a.result,reading=a.reading;
    const info=faces.length?faces.length+' 张脸 · '+faces[a.face].length+' 点':'未检测到脸，可手动标三点';
    let s='<div class="card"><div class="row"><h3>面部定位</h3><small>'+info+'</small></div>';
-   if(faces.length>1)s+='<div class="grid">'+faces.map((_,i)=>act('人脸 '+(i+1),'face'+i,a.face===i)).join('')+'</div>';
+   if(a.people)s+=portraitGroup.panel(a,act);
    s+='<div class="grid ai-tags">'+['左眼','右眼','鼻尖'].map((n,i)=>act(n+(a.points[i]?' ✓':''),'point'+i,marker===i)).join('')+
      (faces.length&&!a.manual?act('关键点','mesh',a.mesh):'')+'</div>';
    s+='<p>'+(marker>=0?'点按画面上的'+['左眼','右眼','鼻尖'][marker]+'位置。':a.manual?'已手动校准，以画面左右为准。':'按画面左右定位。选择眼位或鼻尖后点按照片可校准。')+'</p>';
@@ -448,8 +494,11 @@
    if(reading.error)return s+'<p>'+reading.error+'</p>';
    const {votes,direction,shades}=reading,sh=a.shLight;
    if(reading.compact)s+='<p>小脸分区测光 · 眼距约 '+reading.span+' 像素，不用眼神光判向。</p>';
+   if(reading.bearing){
+     s+='<p>主灯水平角估计 <b class="mint">'+reading.bearing.angle+'°</b> · 以相机为 0°，左负右正。已分离环境补光。</p>';
+   }
    if(sh?.lights?.length){
-     s+='<div class="card"><div class="row"><h3>面部灯位估算</h3><b class="mint">'+(sh.rgbMode?'RGB 彩色光':'白光/色温')+' · '+sh.lights.length+' 盏</b></div>'+
+     s+='<div class="card"><div class="row"><h3>面部球谐初估</h3><b class="mint">'+(sh.rgbMode?'RGB 彩色光':'白光/色温')+' · '+sh.lights.length+' 盏</b></div>'+
        '<div class="sh-probe-row">'+(sh.probe?'<img class="sh-probe" src="'+sh.probe+'" alt="3D 球谐光照球">':'')+
        '<div class="stack fill">'+sh.lights.map(L=>'<div class="row sh-item"><i class="chip" style="background:'+L.hex+'"></i><span>'+L.role+'</span><small>'+L.label+'</small><b>'+(L.angle>0?'+':'')+L.angle+'° · 仰 '+L.height+'°'+(L.ev?' · '+L.ev+' EV':'')+'</b></div>').join('')+'</div></div>'+
        '<p>基于 478 点 3D 面部法线与 RGB 三通道球谐拟合（R² '+round(sh.fit*100)+'% · '+sh.count+' 皮肤点），可同时分离主灯、撞色 RGB 辅灯与轮廓光。</p>'+
@@ -483,6 +532,13 @@
    const a=state();
    if(k==='retry'){current=null;marker=-1;mode='定位';refresh();return}
    if(!a?.result)return;
+   if(a.people&&k.startsWith('group')){
+     portraitGroup.switchMode(a.group,+k.slice(5));deepReview.invalidateLighting();refresh();return;
+   }
+   if(a.people&&k.startsWith('slot')){a.group.slot=+k.slice(4);refresh();return}
+   if(k==='joint'){
+     deepReview.invalidateLighting();change(6);deepReview.fitPeople();return;
+   }
    if(k==='zones'||k==='measure'){
      a.zone=k==='zones';mode=a.zone?'叠加':'定位';aside.scrollTop=0;refresh(true);return;
    }
@@ -496,10 +552,11 @@
      screenCanvas.toBlob(blob=>blob?download(file,blob):toast('蒙版保存失败'));
      mode=old;paint();return;
    }
+   if(k==='light'&&a.people){action('joint');return}
    if(k==='light'&&(a.shLight?.lights?.length||a.reading?.direction)){
      editHistory.record('rig');
      if(typeof reEstimateRig==='function'&&reEstimateRig(rigState.targetCount)){
-       if(a.reading?.direction&&rigState.lights[0]&&Math.sign(rigState.lights[0].angle)!==a.reading.direction){
+       if(!a.reading?.bearing&&a.reading?.direction&&rigState.lights[0]&&Math.sign(rigState.lights[0].angle)!==a.reading.direction){
          rigState.lights[0].angle=a.reading.direction*clamp(Math.abs(rigState.lights[0].angle)||45,25,75);
          syncToolsFromRig();
        }
@@ -514,22 +571,62 @@
    }
    mode='定位';
    if(k.startsWith('face')||k==='reset')deepReview.invalidateLighting();
-   if(k.startsWith('face'))pickFace(+k.slice(4));
-   if(k==='reset')pickFace(a.face);
+   if(k.startsWith('face')){
+     const id=+k.slice(4);
+     if(a.group)portraitGroup.choose(a.group,id);
+     pickFace(id);
+   }
+   if(k==='reset'){
+     if(a.people){
+       a.quick=null;a.people[a.face]=measurePerson(a,a.face);a.layout=portraitGroup.layout(a.people,a.result.rect);syncSkin(a);
+     }
+     pickFace(a.face);
+   }
    if(k.startsWith('point'))marker=marker===+k.slice(5)?-1:+k.slice(5);
    if(k==='mesh')a.mesh=!a.mesh;
    refresh();
  }
- function shLight(){return state()?.shLight||null}
- function faceReading(){return state()?.reading||null}
+ document.addEventListener('input',e=>{
+   const el=e.target;
+   if(el.matches?.('.personSlider input')){
+     el.style.setProperty('--v',el.value+'%');
+     el.nextElementSibling.textContent=el.value+'%';
+   }
+ });
+ document.addEventListener('change',e=>{
+   const el=e.target,a=state();
+   if(!a?.group||!el.matches?.('.personSlider input'))return;
+   const i=+el.dataset.person,g=a.group;
+   if(el.dataset.param==='skin'){
+     g.skin[i]=+el.value;syncSkin(a);deepReview.invalidateColor();
+   }else{
+     if(!+el.value&&!g.custom.some((v,j)=>j!==i&&v))toast('至少保留一人的拟合权重');
+     else{g.custom[i]=+el.value;deepReview.invalidateLighting()}
+   }
+   refresh();
+ });
+ // The quick reference stays independent of the user's choice of hero.
+ function shLight(){
+   const a=state();
+   if(!a?.people)return a?.shLight||null;
+   return a.quick??=portraitGroup.combine(a.people.map(p=>({...p,weight:1})));
+ }
+ function faceReading(){
+   const list=people();
+   if(!list)return state()?.reading||null;
+   const votes=list.reduce((s,p)=>s+(p.reading?.direction||0),0);
+   return {direction:Math.sign(votes)};
+ }
  function segMasks(){const r=state()?.result;return r?.masks?{rect:r.rect,w:r.w,h:r.h,masks:r.masks}:null}
  function report(){
    const a=state();if(!a?.result)return undefined;
    const {faces,type,regions,rect}=a.result;
    return {models:'MediaPipe Face Landmarker + Selfie Multiclass',type,rect,regions,faces:faces.length,
+     people:people()?.map(p=>({id:p.id,points:p.points,pose:p.pose,weight:p.weight,skin:a.group.skin[p.id],
+       manual:p.report.manual,direction:p.reading?.direction,span:p.reading?.span})),groupMode:a.group?.mode,
      landmarks:faces[a.face]?.length||0,selected:faces.length?a.face+1:null,points:a.points,manual:a.manual,retried:!!a.result.retried,
      lighting:a.reading,shLight:a.shLight?{source:a.shLight.source,fit:a.shLight.fit,rgbMode:a.shLight.rgbMode,lights:a.shLight.lights.map(({role,angle,height,ev,hex,label,isRgb})=>({role,angle,height,ev,hex,label,isRgb})),ambient:a.shLight.ambient?.hex}:null,
      mask:labels[a.mask]};
  }
- return {overlayRGB,get opacity(){return opacity},start,ready,content,action,adjust,overlay,alpha,modes,report,shLight,faceReading,segMasks,segmentImage};
+ return {people,layout:()=>state()?.layout,overlayRGB,get opacity(){return opacity},start,ready,content,action,adjust,overlay,alpha,modes,report,shLight,faceReading,segMasks,segmentImage};
 })()
