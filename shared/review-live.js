@@ -251,14 +251,17 @@ try{
      const bareDiff=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(c=>bare.data[j+c]!==bareLit.data[j+c]));
      if(['面部','服装','左背景','右背景'].some(bareDiff))throw Error('Standalone fringe crossed a material boundary');
      if(bareDiff('左轮廓')!==(off!==0)||bareDiff('右轮廓')!==(off!==1))throw Error('Standalone fringe ignored rear lamp');
-     const cheekProf={cheek:[[.5,.4,.35],[.35,.4,.5]]};
+     const cheekProf={cheek:[[.5,.4,.35],[.35,.4,.5]],cheekPow:[1,1]};
      const cheekLit=hairView.render(plan,false,cheekProf);
+     const cheekSteep=hairView.render(plan,false,{...cheekProf,cheekPow:[2.3,2.3]});
      const cheekDiff=name=>hairMesh.groups.get(name).some(j=>[0,1,2].some(c=>bare.data[j+c]!==cheekLit.data[j+c]));
      if(['服装','左背景','右背景'].some(cheekDiff))throw Error('Cheek wrap crossed a material boundary');
      const facePts=hairMesh.groups.get('面部');
      const leftCheek=facePts.some(j=>hairMesh.cheek[j/4]<-.3&&cheekLit.data[j+1]>bare.data[j+1]);
      const rightCheek=facePts.some(j=>hairMesh.cheek[j/4]>.3&&cheekLit.data[j+1]>bare.data[j+1]);
      if(leftCheek!==(off!==0)||rightCheek!==(off!==1))throw Error('Cheek wrap ignored rear lamp');
+     if(off<0&&!facePts.some(j=>Math.abs(hairMesh.cheek[j/4])>.2&&Math.abs(hairMesh.cheek[j/4])<.7&&cheekLit.data[j+1]>cheekSteep.data[j+1]))
+       throw Error('Cheek wrap falloff power had no effect');
      if(hairView.render(plan,false,{}).data.some((v,i)=>v!==bare.data[i]))throw Error('Cheek wrap survived reset');
    }
  }finally{hairView.close()}

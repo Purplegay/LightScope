@@ -416,7 +416,7 @@ const reviewSurface=(()=>{
          for(let dy=-1;dy<=1&&safe;dy++)for(let dx=-1;dx<=1;dx++){
            if(inside(x+dx,y+dy)&&cls[i+dy*w+dx]===4)safe=false;
          }
-         if(safe)cheek[i]=Math.sign(u)*Math.pow((a-.15)/.85,1.8);
+         if(safe)cheek[i]=Math.sign(u)*(a-.15)/.85;
        }
      }
    }
@@ -605,34 +605,38 @@ const reviewSurface=(()=>{
      const control=selected;
      const powers=view.rimPower();
      if(powers.every(p=>Math.max(...p)>.01)){
-       const cheek=[[0,0,0],[0,0,0]];
+       const cheek=[[0,0,0],[0,0,0]],cheekPow=[1.8,1.8];
        const baseFace=control.visible[1],baseFaceErr=faceRegion(control.detail);
        const clippedFace=img=>faceIds.reduce((n,j)=>n+(luminance(img,j)>245),0);
+       const darkFace=img=>faceIds.reduce((n,j)=>n+(luminance(target,j)-luminance(img,j)>60),0);
        const baseClip=clippedFace(control.preview);
        let ok=true;
        for(const i of [0,1]){
          const side=i?1:-1;
-         const pts=faceIds.filter(j=>surface.cheek[j/4]*side>.25);
+         const pts=faceIds.filter(j=>surface.cheek[j/4]*side>.08);
          if(pts.length<16){ok=false;break}
          const raw=powers[i].map((p,k)=>clamp(pts.reduce((s,j)=>
            s+lin[target.data[j+k]]-lin[control.preview.data[j+k]],0)/pts.length/Math.max(.02,p),0,3));
          const peak=Math.max(...raw);
          if(peak<.01){ok=false;break}
          let bestSide=null;
-         for(const gain of [.2,.35,.5,.65,.8,1,1.2,1.4,1.65,2]){
-           cheek[i]=raw.map(v=>v*gain);
-           const preview=render(view,{...control.profile,cheek});probes++;
-           if(!unchanged(preview)||clippedFace(preview)>baseClip)continue;
-           const sideMae=error(preview,pts),sideGap=Math.abs(mean(preview,pts)-mean(target,pts));
-           const score=sideMae+.35*sideGap;
-           if(!bestSide||score<bestSide.score)bestSide={score,weight:cheek[i]};
+         for(const exp of [.7,1,1.35,1.8,2.3]){
+           cheekPow[i]=exp;
+           for(const gain of [.25,.45,.65,.85,1.05,1.3,1.6,2,2.5]){
+             cheek[i]=raw.map(v=>v*gain);
+             const preview=render(view,{...control.profile,cheek,cheekPow});probes++;
+             if(!unchanged(preview)||clippedFace(preview)>baseClip)continue;
+             const sideMae=error(preview,pts),sideGap=Math.abs(mean(preview,pts)-mean(target,pts));
+             const score=sideMae+.35*sideGap+30*darkFace(preview)/faceIds.length;
+             if(!bestSide||score<bestSide.score)bestSide={score,weight:cheek[i],exp};
+           }
+           await new Promise(r=>setTimeout(r,0));signal.throwIfAborted();
          }
          if(!bestSide){ok=false;break}
-         cheek[i]=bestSide.weight;
-         await new Promise(r=>setTimeout(r,0));signal.throwIfAborted();
+         cheek[i]=bestSide.weight;cheekPow[i]=bestSide.exp;
        }
        if(ok){
-         const profile={...control.profile,cheek};
+         const profile={...control.profile,cheek,cheekPow};
          const preview=render(view,profile),detail=measure(preview),visible=faceStats(preview);probes++;
          if(Math.abs(visible[1]-visible[0])<Math.abs(baseFace[1]-baseFace[0])&&
             visible[2]<baseFace[2]&&faceRegion(detail)<baseFaceErr&&detail.error<control.detail.error&&

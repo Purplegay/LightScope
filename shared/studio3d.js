@@ -550,8 +550,8 @@
      const band=mat.userData.band={value:new T.Vector4()};
      const dermal=mat.userData.dermal={value:new T.Vector4()};
      const scatterR=mat.userData.scatterR={value:new T.Vector3()};
-     const cheekL=mat.userData.cheekL={value:new T.Vector3()};
-     const cheekR=mat.userData.cheekR={value:new T.Vector3()};
+     const cheekL=mat.userData.cheekL={value:new T.Vector4(0,0,0,1.8)};
+     const cheekR=mat.userData.cheekR={value:new T.Vector4(0,0,0,1.8)};
      const previous=mat.onBeforeCompile,key=mat.customProgramCacheKey();
      mat.customProgramCacheKey=()=>key+'-receiver-'+masked;
      mat.onBeforeCompile=function(shader,renderer){
@@ -591,14 +591,16 @@
        }
        if(masked)shader.vertexShader='attribute float garment, skin, fringe, rimBand, rimLift, rimGap, cheek; varying float clothPart, skinPart, hairEdge, rimEdge, cheekSide;\n'+
          shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nclothPart = garment; skinPart = skin; hairEdge = fringe; cheekSide = cheek; rimEdge = closeGap > 0. && rimGap*border > 0. ? rimGap : rimBand;');
-       shader.fragmentShader='uniform vec4 receiver;\n'+(masked?'uniform vec4 band, dermal; uniform vec3 fringeL, fringeR, cheekL, cheekR; uniform float scatter; varying float clothPart, skinPart, hairEdge, rimEdge, cheekSide;\n':'')+
+       shader.fragmentShader='uniform vec4 receiver;\n'+(masked?'uniform vec4 band, dermal, cheekL, cheekR; uniform vec3 fringeL, fringeR; uniform float scatter; varying float clothPart, skinPart, hairEdge, rimEdge, cheekSide;\n':'')+
          shader.fragmentShader.replace('#include <tonemapping_fragment>',
            'gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * receiver.a + receiver.rgb, '+
            (masked?'clothPart':'1.')+');'+(masked?`
            gl_FragColor.rgb *= mix(1., skinResponse, faceWeight);
            gl_FragColor.rgb += skinPart * receiver.rgb * scatter;
-           if(skinPart>.99 && clothPart<.01)
-             gl_FragColor.rgb += max(-cheekSide,0.) * cheekL + max(cheekSide,0.) * cheekR;
+           if(skinPart>.99 && clothPart<.01){
+             if(cheekSide < 0.) gl_FragColor.rgb += pow(-cheekSide, cheekL.w) * cheekL.rgb;
+             else if(cheekSide > 0.) gl_FragColor.rgb += pow(cheekSide, cheekR.w) * cheekR.rgb;
+           }
            if(max(skinPart,clothPart)<.01)
              gl_FragColor.rgb += max(-hairEdge,0.) * fringeL + max(hairEdge,0.) * fringeR;
            if(band.w != 0. && clothPart < .01){
@@ -621,8 +623,9 @@
      mat.userData.response.value=face?.gain??1;
      mat.userData.scatterL.value.fromArray(rims?.[0]??[0,0,0]);
      mat.userData.scatterR.value.fromArray(rims?.[1]??[0,0,0]);
-     mat.userData.cheekL.value.fromArray(cheeks?.[0]??[0,0,0]);
-     mat.userData.cheekR.value.fromArray(cheeks?.[1]??[0,0,0]);
+     const cL=cheeks?.[0]??[0,0,0],cR=cheeks?.[1]??[0,0,0];
+     mat.userData.cheekL.value.set(cL[0],cL[1],cL[2],cL[3]??1.8);
+     mat.userData.cheekR.value.set(cR[0],cR[1],cR[2],cR[3]??1.8);
      mat.userData.closeGap.value=edge?.closeGap?1:0;
      mat.userData.border.value=edge?.border??0;
      if(edge){
@@ -659,7 +662,7 @@
    const rims=profile?.fringe&&powers?.map((power,i)=>
      power.map((v,k)=>v*profile.fringe[i][k]));
    const cheeks=profile?.cheek&&powers?.map((power,i)=>
-     power.map((v,k)=>v*profile.cheek[i][k]));
+     [...power.map((v,k)=>v*profile.cheek[i][k]),profile.cheekPow?.[i]??1.8]);
    const fit=profile?.rimDetail;
    let edge;
    if(fit&&powers){
