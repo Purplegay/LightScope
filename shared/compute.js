@@ -797,8 +797,8 @@ function studyBackdrop(p,rect,seg=null,grid=null){
  }
  // Split paint has two colours too. Require a bright, continuous range
  // of intermediate hues on both sides before interpreting a split as light.
- const pair=[-1,1].map(sign=>cues.find(c=>c.local&&c.angle*sign>0));
- if(pair.every(c=>c&&Math.max(...c.linRgb)>.48)){
+ const pair=[-1,1].map(sign=>cues.find(c=>(c.local||c.linked)&&c.angle*sign>0));
+ if(pair.every(c=>c&&Math.max(...c.linRgb)>.48)&&pair.some(c=>c.local)){
    const distance=(a,b)=>Math.abs((a-b+540)%360-180);
    const span=distance(pair[0].hue,pair[1].hue);
    if(span>=38&&span<=120&&sides.every(samples=>{
@@ -953,7 +953,16 @@ function detectSceneExtraLights(p,boxRect,seg=null,study=studyBackdrop(p,boxRect
    extras.push({role:'背光',angle:ang,height:elev,linRgb,energy:Math.hypot(...linRgb)*1.2,
      note:(ang>0?'右':'左')+'上方有集中白色亮区，推测为头肩背光，也可能是背景透光。'});
  }
- extras.push(...rimEvidence(p,boxRect,seg),...(study?.lights||[]));
+ const rims=rimEvidence(p,boxRect,seg),wallLights=study?.lights||[];
+ for(const l of wallLights){
+   if(!l.linked||Math.max(...l.linRgb)<=.48)continue;
+   const side=l.angle<0?-1:1;
+   if(rims.some(r=>r.angle*side>0))continue;
+   const m=lightColorMeta(l.linRgb);
+   rims.push({role:'轮廓',angle:side*106,height:l.height||24,energy:.65*Math.hypot(...l.linRgb),linRgb:l.linRgb,hue:m.hue,
+     local:true,linked:true,note:(side>0?'右':'左')+'侧人物衣物与邻近背景同呈'+m.label+'，补充同侧主体染光。'});
+ }
+ extras.push(...rims,...wallLights);
  return extras;
 }
 function estimateSceneLighting(p,boxRect,maxLights=0,study=undefined,seg=null){

@@ -328,6 +328,24 @@
      reEstimateRig(0);
    }
  }
+ // A broad two-colour wash illuminating both backdrop and adjacent clothing
+ // (even when one side spills slightly past centre) must produce washes and
+ // a matching subject rim without breaking single-side sleeve/paint guards.
+ for(const sign of [-1,1]){
+   const width=160,height=200,frame=new ImageData(width,height);
+   const bg=new Uint8ClampedArray(width*height),cloth=new Uint8ClampedArray(width*height);
+   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+     const u=sign<0?x:width-1-x,i=y*width+x,fg=x>=52&&x<108&&y>=25&&y<190;
+     if(fg)cloth[i]=255;else bg[i]=255;
+     const a=Math.min(1,y/130);
+     const rgb=!fg?(u<80?[125+56*a,175-16*a,255]:[164+86*a,150,255]):(u<76?[138,178,252]:[210,198,215]);
+     frame.data.set([...rgb,255],i*4);
+   }
+   const p=prepare(frame),seg={w:width,h:height,rect:[0,0,width,height],masks:[bg,new Uint8ClampedArray(width*height),new Uint8ClampedArray(width*height),new Uint8ClampedArray(width*height),cloth]};
+   const bd=studyBackdrop(p,null,seg),ex=detectSceneExtraLights(p,null,seg,bd);
+   if(!bd?.lights?.some(l=>l.role==='背景'&&l.angle*sign>0))throw Error('Linked coloured wash missed '+sign);
+   if(!ex.some(l=>l.role==='轮廓'&&l.angle*sign>0))throw Error('Linked coloured subject rim missed '+sign);
+ }
  // A white highlight must not turn yellow on purple paint. A smooth
  // two-colour wash and a repeated saturated wash survive either orientation.
  for(const sign of [1,-1])for(const kind of ['white','mix','red']){
