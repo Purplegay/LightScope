@@ -40,5 +40,13 @@
   "RectAreaLightTexturesLib.js": {
     "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/examples/jsm/lights/RectAreaLightTexturesLib.js",
     "sha256": "AC68038B062987475D9FE039151B497C73BBC4E590EE687ADE20F5B44D191C7B"
+  },
+  "GLTFLoader.js": {
+    "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/examples/jsm/loaders/GLTFLoader.js",
+    "sha256": "BDE7C958C74E5771334D8EB627701E0AA31D40D91CBE174655BBCB94B199C86B"
+  },
+  "LeePerrySmith.glb": {
+    "url": "https://raw.githubusercontent.com/mrdoob/three.js/r175/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb",
+    "sha256": "402B8A8AC9F03232E6D64B5962929703A069DAF99D3C49AC8EB0E48BEDC9C576"
   }
 }

@@ -3,7 +3,7 @@
  let THREE=null,loading=null,renderer=null,scene=null,camera=null,hostEl=null;
  let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
  let subject=null,subjectData=null;
- let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false;
+ let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false,headScanGeo=null;
  const presets={
    '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
    'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
@@ -32,6 +32,20 @@
        m.UniformsLib.LTC_HALF_2=RectAreaLightTexturesLib.LTC_HALF_2;
        ltcReady=true;
      }catch(e){console.warn('RectAreaLight LTC unavailable',e)}
+     try{
+       const {GLTFLoader}=await import(base+'GLTFLoader.js');
+       const gltf=await new GLTFLoader().loadAsync(base+'LeePerrySmith.glb');
+       gltf.scene.traverse(o=>{
+         if(o.isMesh&&!headScanGeo){
+           const g=o.geometry.clone();
+           const s=.060;
+           g.scale(s,s,s);
+           g.translate(.0053,-.0858,.0076);
+           g.computeVertexNormals();
+           headScanGeo=g;
+         }
+       });
+     }catch(e){console.warn('3D head scan unavailable, using procedural mannequin',e)}
      return m;
    });
    return loading;
@@ -125,69 +139,67 @@
    const standMat=new T.MeshStandardMaterial({color:0x465266,roughness:.55,metalness:.40});
    const eyeMat=new T.MeshPhysicalMaterial({color:0x141822,roughness:.04,metalness:.05,clearcoat:1,clearcoatRoughness:.04});
 
-   // 1. 高细分头部网格并按解剖特征位移塑造五官
-   const headGeo=new T.SphereGeometry(.125,52,40);
-   const pos=headGeo.attributes.position;
-   for(let i=0;i<pos.count;i++){
-     let x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
-     // 拉伸为真实头型（纵长、下颌略收）
-     y*=1.22;
-     if(y<0){const k=1+y*1.45;x*=clamp(k,.62,1.02);z*=clamp(.92+y*.5,.72,1.05)}
-     if(z>0){
-       const nx=x/.125,ny=y/.152,sq=v=>v*v;
-       // 眉弓微凸
-       z+=.012*Math.exp(-sq((ny-.24)/.14))*Math.exp(-sq(nx/.68));
-       // 双眼窝微凹
-       z-=.016*(Math.exp(-sq((nx-.32)/.18))+Math.exp(-sq((nx+.32)/.18)))*Math.exp(-sq((ny-.10)/.13));
-       // 突出鼻梁与鼻尖（投射真实鼻侧影的核心几何）
-       const noseRidge=Math.exp(-sq(nx/.13))*Math.exp(-sq((ny+.02)/.22));
-       const noseTip=Math.exp(-sq(nx/.11))*Math.exp(-sq((ny+.13)/.10));
-       z+=.026*noseRidge+.020*noseTip;
-       // 饱满颧骨
-       z+=.011*(Math.exp(-sq((nx-.44)/.22))+Math.exp(-sq((nx+.44)/.22)))*Math.exp(-sq((ny+.12)/.18));
-       // 嘴唇微凸 + 人中/唇下微凹
-       z+=.011*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.34)/.08));
-       z-=.008*Math.exp(-sq(nx/.20))*Math.exp(-sq((ny+.46)/.07));
-       // 下巴微突
-       z+=.010*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.62)/.13));
+   if(headScanGeo){
+     // 高精度 3D 真人激光扫描头雕（17,684 面，已按鼻尖 (0, 1.54, 0.163) 毫米级对齐）
+     const scanHead=new T.Mesh(headScanGeo,skinMat);
+     scanHead.position.set(0,1.56,0);
+     scanHead.castShadow=true;scanHead.receiveShadow=true;
+     scanHead.userData.isHead=true;
+     g.add(scanHead);
+   }else{
+     // 1. 高细分头部网格并按解剖特征位移塑造五官（离线无 glb 时的回退素模）
+     const headGeo=new T.SphereGeometry(.125,52,40);
+     const pos=headGeo.attributes.position;
+     for(let i=0;i<pos.count;i++){
+       let x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+       y*=1.22;
+       if(y<0){const k=1+y*1.45;x*=clamp(k,.62,1.02);z*=clamp(.92+y*.5,.72,1.05)}
+       if(z>0){
+         const nx=x/.125,ny=y/.152,sq=v=>v*v;
+         z+=.012*Math.exp(-sq((ny-.24)/.14))*Math.exp(-sq(nx/.68));
+         z-=.016*(Math.exp(-sq((nx-.32)/.18))+Math.exp(-sq((nx+.32)/.18)))*Math.exp(-sq((ny-.10)/.13));
+         const noseRidge=Math.exp(-sq(nx/.13))*Math.exp(-sq((ny+.02)/.22));
+         const noseTip=Math.exp(-sq(nx/.11))*Math.exp(-sq((ny+.13)/.10));
+         z+=.026*noseRidge+.020*noseTip;
+         z+=.011*(Math.exp(-sq((nx-.44)/.22))+Math.exp(-sq((nx+.44)/.22)))*Math.exp(-sq((ny+.12)/.18));
+         z+=.011*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.34)/.08));
+         z-=.008*Math.exp(-sq(nx/.20))*Math.exp(-sq((ny+.46)/.07));
+         z+=.010*Math.exp(-sq(nx/.22))*Math.exp(-sq((ny+.62)/.13));
+       }
+       pos.setXYZ(i,x,y,z);
      }
-     pos.setXYZ(i,x,y,z);
-   }
-   headGeo.computeVertexNormals();
-   const head=new T.Mesh(headGeo,skinMat);
-   head.position.set(0,1.56,0);
-   head.castShadow=true;head.receiveShadow=true;
-   g.add(head);
+     headGeo.computeVertexNormals();
+     const head=new T.Mesh(headGeo,skinMat);
+     head.position.set(0,1.56,0);
+     head.castShadow=true;head.receiveShadow=true;head.userData.isHead=true;
+     g.add(head);
 
-   // 雕塑发冠（仅覆盖头顶与后脑，严格避开额头与五官九点测光区）
-   const hairGeo=new T.SphereGeometry(.131,32,22,0,Math.PI*2,0,Math.PI*.56);
-   const hp=hairGeo.attributes.position;
-   for(let i=0;i<hp.count;i++){
-     let x=hp.getX(i),y=hp.getY(i)*1.16,z=hp.getZ(i);
-     if(z>0){y=Math.max(y,.082);z*=.92}
-     hp.setXYZ(i,x,y,z);
-   }
-   hairGeo.computeVertexNormals();
-   const hairCap=new T.Mesh(hairGeo,hairMat);
-   hairCap.position.set(0,1.565,-.012);hairCap.rotation.x=-.26;
-   hairCap.castShadow=true;hairCap.receiveShadow=true;
-   g.add(hairCap);
+     const hairGeo=new T.SphereGeometry(.131,32,22,0,Math.PI*2,0,Math.PI*.56);
+     const hp=hairGeo.attributes.position;
+     for(let i=0;i<hp.count;i++){
+       let x=hp.getX(i),y=hp.getY(i)*1.16,z=hp.getZ(i);
+       if(z>0){y=Math.max(y,.082);z*=.92}
+       hp.setXYZ(i,x,y,z);
+     }
+     hairGeo.computeVertexNormals();
+     const hairCap=new T.Mesh(hairGeo,hairMat);
+     hairCap.position.set(0,1.565,-.012);hairCap.rotation.x=-.26;
+     hairCap.castShadow=true;hairCap.receiveShadow=true;hairCap.userData.isHead=true;
+     g.add(hairCap);
 
-   // 双眼高光球（真实反射眼神光 Catchlight）
-   for(const sx of [-.038,.038]){
-     const eye=new T.Mesh(new T.SphereGeometry(.0135,16,12),eyeMat);
-     eye.position.set(sx,1.575,.103);
-     g.add(eye);
+     for(const sx of [-.038,.038]){
+       const eye=new T.Mesh(new T.SphereGeometry(.0135,16,12),eyeMat);
+       eye.position.set(sx,1.575,.103);eye.userData.isHead=true;
+       g.add(eye);
+     }
+     for(const sx of [-.12,.12]){
+       const ear=new T.Mesh(new T.SphereGeometry(.024,14,12),skinMat);
+       ear.scale.set(.45,1.25,.8);ear.position.set(sx,1.54,-.005);
+       ear.castShadow=true;ear.receiveShadow=true;ear.userData.isHead=true;g.add(ear);
+     }
+     const neck=new T.Mesh(new T.CylinderGeometry(.048,.058,.15,24),skinMat);
+     neck.position.set(0,1.38,0);neck.castShadow=true;neck.receiveShadow=true;g.add(neck);
    }
-   // 双耳
-   for(const sx of [-.12,.12]){
-     const ear=new T.Mesh(new T.SphereGeometry(.024,14,12),skinMat);
-     ear.scale.set(.45,1.25,.8);ear.position.set(sx,1.54,-.005);
-     ear.castShadow=true;ear.receiveShadow=true;g.add(ear);
-   }
-   // 颈部
-   const neck=new T.Mesh(new T.CylinderGeometry(.048,.058,.15,24),skinMat);
-   neck.position.set(0,1.38,0);neck.castShadow=true;neck.receiveShadow=true;g.add(neck);
    // 圆润双肩 + 躯干（从下到上排列确保 LatheGeometry 法线朝外正常受光）
    const torsoPts=[[0,.68],[.17,.68],[.15,.82],[.18,.98],[.22,1.16],[.19,1.27],[.06,1.32],[0,1.33]].map(([r,y])=>new T.Vector2(r,y));
    const torsoGeo=new T.LatheGeometry(torsoPts,36);
@@ -585,8 +597,8 @@
    const group=new T.Group(),heads=[];
    for(const p of layout){
      const model=buildMannequin(T),head=new T.Group();
-     // Move the existing head, hair cap, eyes and ears together around the neck.
-     for(const mesh of model.children.slice(0,6)){mesh.position.y-=1.56;head.add(mesh)}
+     // Move the head components together around the neck pivot.
+     for(const mesh of model.children.filter(o=>o.userData.isHead)){mesh.position.y-=1.56;head.add(mesh)}
      head.position.y=1.56;
      head.rotation.set(p.pitch,p.yaw,p.roll,'ZXY');
      model.add(head);model.position.set(p.x,p.y-1.56,p.z);

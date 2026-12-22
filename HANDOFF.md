@@ -2,6 +2,12 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.1 接入高精度 3D 真人扫描头雕（LeePerrySmith.glb + GLTFLoader）
+
+**当前结论**　1.37.1 已更新到 `C:\LightScope`。引入官方 `three@0.175.0` 的 `GLTFLoader.js`（116 KB）与高精度 3D 真人激光扫描头雕 `LeePerrySmith.glb`（405 KB，9,279 顶点 / 17,684 三角面，均已纳入 `ai-assets.json` SHA-256 离线校验与 `build.cjs` 离线打包），替换手写球体拼装头，并按鼻尖 `(0, 1.54, 0.163)` 与头高 `0.1725 m` 毫米级对齐现有五官测光坐标（无离线模型时自动平滑回退程序化头模；多人模式同步改为 `userData.isHead` 标记）。
+
+---
+
 ## 接手先读 · 1.37.0 工业级 Three.js PBR 光照升级（RectAreaLight + PMREM IBL + LightProbe GI）
 
 **当前结论**　1.37.0 已更新到 `C:\LightScope`。在 Three.js `0.175.0` 内全面引入成熟工业级物理光照管线与写实人像材质升级：

@@ -161,6 +161,7 @@ sealed class Share:IDisposable {
         ".mjs" or ".js"=>"application/javascript; charset=utf-8",
         ".wasm"=>"application/wasm",
         ".json"=>"application/json; charset=utf-8",
+        ".glb"=>"model/gltf-binary",
         _=>"application/octet-stream"
     };
     string? ResolveAsset(string reqPath){
@@ -171,7 +172,7 @@ sealed class Share:IDisposable {
         if(name.Length==0||name.Contains('/')||name.Contains('\\')||name.Contains(".."))return null;
         if(models!=null){
             if(models.TryGetValue(name,out var model))return model;
-            if(Path.GetExtension(name).ToLowerInvariant() is not (".js" or ".mjs" or ".wasm"))return null;
+            if(Path.GetExtension(name).ToLowerInvariant() is not (".js" or ".mjs" or ".wasm" or ".glb"))return null;
         }
         string full=Path.Combine(aiDir,name);
         return File.Exists(full)?full:null;
