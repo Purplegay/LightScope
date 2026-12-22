@@ -239,7 +239,7 @@
      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),-pitch*rad))
      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),roll*rad));
    if(yaw||pitch)tgtVec.set(0,0,Math.max(.01,origin.distanceTo(tgtVec))).applyQuaternion(orientation).add(origin);
-   const power=(kind==='背景'?5:kind==='轮廓'?19:16)*2**clamp(L.ev||0,-5,2);
+   const power=(kind==='背景'?10:kind==='轮廓'?19:16)*2**clamp(L.ev||0,-5,2);
    const spotAngle=clamp(ms.spread*Math.PI/180*1.38,.22,kind==='背景'?1.05:1.22);
    const penumbra=ms.soft==='硬光'?.20:ms.soft==='柔光'?.88:.58;
    const spot=new T.SpotLight(col,power,11.5,spotAngle,penumbra,1.15);
@@ -507,17 +507,18 @@
    cam.position.set(0,.94,2.12);cam.lookAt(0,.94,0);
    return cam;
  }
- // Approximate indirect fill from a lit white sweep and nearby surfaces.
- // Only the measured high-key hypothesis opts in. A beam missing the
- // wall, pointing back into the room or switched off adds no return.
+ // Approximate indirect fill from a lit cyclorama and nearby surfaces.
+ // Every active backdrop wash returns soft diffuse bounce from its wall
+ // impact point (Studio GI); high-key returnSide rigs add directional fill.
  function roomReturn(T,lamp,spot){
-   if(![1,-1].includes(lamp.returnSide)||spot.userData.kind!=='背景'||!spot.intensity)return;
+   if(spot.userData.kind!=='背景'||!spot.intensity)return;
    const p=spot.position,d=spot.target.position.clone().sub(p).normalize();
    if(d.z>=0||p.z<=-2.4)return;
    const t=(-2.4-p.z)/d.z,x=p.x+t*d.x,y=p.y+t*d.y;
    const area=clamp((2.8-Math.abs(x))/.8)*clamp(Math.min(y,2.9-y)/.6);
    const flux=spot.intensity*area*(-d.z)*Math.min(1,(1-Math.cos(spot.angle))/.4);
-   if(flux>0){
+   if(!(flux>0))return;
+   if([1,-1].includes(lamp.returnSide)){
      const fill=new T.HemisphereLight(spot.color,spot.color.clone().multiplyScalar(.18),Math.min(3.5,flux/Math.PI));
      // The hemisphere uses a world-space direction but is parented to the spot.
      fill.position.set(lamp.returnSide,.35,.65).sub(p);
@@ -532,7 +533,13 @@
        fill.intensity*=1-mix;
        spot.add(board);
      }
+     return;
    }
+   // Diffuse secondary bounce from the illuminated cyclorama patch back into
+   // the studio volume (softens dead-black shadows and carries colour bleed).
+   const bounce=new T.PointLight(spot.color,Math.min(5.5,flux*.16),7.5,1.25);
+   bounce.position.set(clamp(x,-2.6,2.6)-p.x,clamp(y,.25,2.65)-p.y,-2.15-p.z);
+   spot.add(bounce);
  }
  // One diffuse response per receiving material. A projected mesh shares
  // one draw call, so keep garment and skin responses separate.
