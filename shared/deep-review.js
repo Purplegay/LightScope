@@ -279,10 +279,12 @@ const deepReview=(()=>{
    const label=light?'单图灯阵':s.ref?'A → B 仿色':'单图仿色';
    const selected=running||r;
    const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再用本机模型复核十轮，优先核对人物染光和背景装饰':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
-   const btn=(id,text,on=false,disabled=false)=>'<button data-review="'+id+'" aria-pressed="'+!!on+'" '+(disabled?'disabled':'')+'>'+text+'</button>';
-   let html='<div class="reviewTabs">'+btn('quick','快速分析',!selected)+
-     (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':'多方案拟合',fitting||r&&s.numerical,!!job||!!s.applied):'')+
-     btn('deep',queued?'推理已排队':running&&!fitting?'推理中…':'深度推理',queued||running&&!fitting||r&&!s.numerical,
+   const btn=(id,text,on=false,disabled=false,cls='')=>'<button data-review="'+id+'" aria-pressed="'+!!on+'" '+(cls?'class="'+cls+'" ':'')+(disabled?'disabled':'')+'>'+text+'</button>';
+   const fitDone=light&&studio3d?.available()&&!fitting&&reusable(s);
+   const sep='<span class="reviewArrow" aria-hidden="true">→</span>';
+   let html='<div class="reviewTabs">'+btn('quick','快速分析',!selected)+sep+
+     (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':fitDone?'✓ 多方案拟合':'多方案拟合',fitting||r&&s.numerical,!!job||!!s.applied,fitDone&&!(r&&s.numerical)?'done':'')+sep:'')+
+     btn('deep',queued?'排队接续':running&&!fitting?(fitDone?'接续推理中…':'推理中…'):'深度推理',queued||running&&!fitting||r&&!s.numerical,
        (!!job&&!fitting)||queued||!!s.applied)+'</div>'+
      '<div class="reviewTop"><b>'+label+'</b><span>'+(s.applied?'已应用':running?(job.automatic?'自动拟合中':'本地计算'):r?'待确认':'本地处理')+'</span></div>';
    if(!r)html+='<p>'+caption+'。'+(running||light?'':'深度模式由本机视觉模型进行四轮复核。')+'</p>';

@@ -747,7 +747,11 @@ const reviewFit=(()=>{
        screen=await lightingSearch.probe(best,evaluate,tint,preserves,pause,lightingSearch.passes[i].scale);
        progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+count,rows,1+2*i);
        const feedback=rows.slice(-3);
-       const prompt=lightingSearch.prompt(best,i,comparison,feedback,screen.picks,hints,limitWash);
+       const failed=[];
+       for(const r of rows)if(r.previous-r.kept<.005){
+         for(const t of r.trials||[])if(t.name&&!failed.some(([l,n])=>l===t.lamp&&n===t.name))failed.push([t.lamp,t.name]);
+       }
+       const prompt=lightingSearch.prompt(best,i,comparison,feedback,screen.picks,hints,limitWash,failed);
        const raw=await ask(prompt,joinImages(target,best.image),signal);
        signal.throwIfAborted();
        progress('模型方向试算 · '+(i+1)+' / '+count,rows,2+2*i);
@@ -759,7 +763,7 @@ const reviewFit=(()=>{
        // A useful measured adjustment used to be discarded after prompting.
        // Compare it as an independent alternative, with a separate attribution.
        let measured=screen.best;
-       const extra=lightingSearch.alternative(previous,p,rows,screen.picks,hints);
+       const extra=lightingSearch.alternative(previous,p,rows,screen.picks,hints,accepted);
        if(extra){
          const trial=await lightingSearch.propose(JSON.stringify(extra),previous,evaluate,parse,tint,preserves,pause,locked,i);
          p.trials.push(...trial.trials.map(t=>({...t,independent:true})));

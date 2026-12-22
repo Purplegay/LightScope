@@ -157,7 +157,7 @@ const lightingSearch=(()=>{
    }
    return {best,picks,count:candidates.length};
  }
- function prompt(best,pass,ranking,history,picks,hints=[],limitWash=false){
+ function prompt(best,pass,ranking,history,picks,hints=[],limitWash=false,failed=[]){
    const lamps=best.plan.map((l,i)=>[i+1,l.role,l.hex,l.ev,l.angle,l.height,headAngle(l,'headYaw'),
      headAngle(l,'headPitch'),lightDistance(l,i),lightAim(l)]);
    const evidence=hints.map(h=>[(h.angle>0?'右':'左')+h.role,lightColorMeta(h.linRgb).hex,
@@ -175,6 +175,7 @@ const lightingSearch=(()=>{
      areas?'区域亮度差 '+areas.join('，')+'。地面反射也会照亮衣摆和墙面。':'',
      '实测[灯号,参数,增量,'+(areas?'四区':'从左到右四列')+'亮度变化,误差] '+JSON.stringify(picks.slice(0,6).map(q=>[q.i+1,q.key,+q.delta[q.key].toFixed(3),q.changes.map(v=>round(v)),+q.error.toFixed(2)])),
      tried.length?'已试[[灯号,方向,误差],本轮降分] '+JSON.stringify(tried)+'。避免重复无收益的方向。':'',
+     failed.length?'已判无效（禁止重选）'+JSON.stringify(failed.slice(-10))+'，必须换其他灯或方向。':'',
      limitWash?'均匀墙色暂按材质处理，不能仅因装饰增加灯。':'',
      '先指出左图人物受光、背景或装饰的具体位置。再选两个不同方向，只用选项原词：明暗、光斑、褶皱、色差、墙面、轮廓'+(best.portrait?'、人像':'')+'。',
      '只输出一个JSON对象，字段必须为 subject（人物染光、背景光、装饰本色、不确定 四选一），evidence（一句中文指出左图证据），lamp（首个方向的灯号，整数），secondLamp（第二个方向的灯号，可相同），search（包含两个方向名称的数组）。'
@@ -214,10 +215,13 @@ const lightingSearch=(()=>{
  // chooses where to spend the two search budgets in this round.
  // Do not spend every pass on an identical model response. Select one
  // independent direction from measured skin evidence or actual lamp probes.
- function alternative(best,p,rows,picks,hints){
+ function alternative(best,p,rows,picks,hints,accepted=false){
    const used=(list,lamp,name)=>list.some(t=>t.lamp===lamp&&t.name===name);
    const past=rows.flatMap(r=>r.trials);
-   if(!rows.length||p.trials.some(t=>t.name&&!used(past,t.lamp,t.name)))return null;
+   const repeated=rows.length&&!p.trials.some(t=>t.name&&!used(past,t.lamp,t.name));
+   // When a round's model proposal yields no improvement or repeats prior
+   // directions, reject those fruitless moves and pivot to an untried axis.
+   if(accepted&&!repeated)return null;
    const choices=[];
    for(const h of hints.filter(h=>h.skinRim)){
      const i=best.plan.findIndex(l=>lightTarget(l)==='轮廓'&&l.angle*h.angle>0);
@@ -226,7 +230,7 @@ const lightingSearch=(()=>{
    for(const {i,key} of picks){
      const lamp=best.plan[i];
      const name=channels.includes(key)?'色差':key==='ev'||key==='dist'?'明暗':
-       lamp.role==='背景'?'墙面':lamp.role==='轮廓'?'轮廓':'光斑';
+       lamp.role==='背景'?'墙面':lamp.role==='轮廓'?'轮廓':best.portrait&&i===0?'人像':'光斑';
      choices.push([i+1,name]);
    }
    const pair=choices.find(([lamp,name])=>!used(past,lamp,name)&&!used(p.trials,lamp,name));
