@@ -3,7 +3,7 @@
  let THREE=null,loading=null,renderer=null,scene=null,camera=null,hostEl=null;
  let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
  let subject=null,subjectData=null;
- let roomGroup=null,hemiLight=null,outdoorMode=false;
+ let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false;
  const presets={
    '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
    'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
@@ -21,8 +21,76 @@
    if(THREE)return THREE;
    const base=assetBase();
    if(!base)throw Error('no-http');
-   if(!loading)loading=import(base+'three.module.min.js').then(m=>{THREE=m;return m});
+   if(!loading)loading=import(base+'three.module.min.js').then(async m=>{
+     THREE=m;
+     try{
+       const {RectAreaLightTexturesLib}=await import(base+'RectAreaLightTexturesLib.js');
+       RectAreaLightTexturesLib.init();
+       m.UniformsLib.LTC_FLOAT_1=RectAreaLightTexturesLib.LTC_FLOAT_1;
+       m.UniformsLib.LTC_FLOAT_2=RectAreaLightTexturesLib.LTC_FLOAT_2;
+       m.UniformsLib.LTC_HALF_1=RectAreaLightTexturesLib.LTC_HALF_1;
+       m.UniformsLib.LTC_HALF_2=RectAreaLightTexturesLib.LTC_HALF_2;
+       ltcReady=true;
+     }catch(e){console.warn('RectAreaLight LTC unavailable',e)}
+     return m;
+   });
    return loading;
+ }
+
+ // Procedural studio PMREM environment for physically based specular & skin sheen (IBL).
+ function studioEnv(T,r,outdoor){
+   let entry=envCache.get(r);
+   if(!entry){entry={};envCache.set(r,entry)}
+   const key=outdoor?'out':'in';
+   if(entry[key])return entry[key];
+   const pmrem=new T.PMREMGenerator(r);
+   const env=new T.Scene();
+   env.background=new T.Color(outdoor?0x7e99b8:0x101624);
+   const box=(w,h,d,x,y,z,hex,em)=>{
+     const m=new T.Mesh(new T.BoxGeometry(w,h,d),new T.MeshBasicMaterial({color:em??hex}));
+     m.position.set(x,y,z);env.add(m);
+   };
+   if(outdoor){
+     box(12,.2,12,0,5,0,0xe6f0ff);
+     box(12,.2,12,0,-3,0,0x49443e);
+     box(4,3,.2,2,2.5,5,0xfff3de);
+   }else{
+     // Subtle overhead studio skylight + neutral cyclorama & matte dark sides.
+     box(4.5,.15,4.5,0,4.2,0,0x485870);
+     box(6,3.5,.2,0,1.4,-4.2,0x2a3344);
+     box(.2,3.5,6,-4.2,1.4,0,0x1c2432);
+     box(.2,3.5,6,4.2,1.4,0,0x1c2432);
+     box(8,.2,8,0,-2.6,0,0x181f2c);
+   }
+   const rt=pmrem.fromScene(env,.04);
+   pmrem.dispose();disposeTree(env);
+   entry[key]=rt.texture;
+   return rt.texture;
+ }
+
+ // Real-time 1st-order SH LightProbe summarizing active studio fixtures for subtle GI.
+ function updateLightProbe(T,probe,spots){
+   const sh=probe.sh;
+   sh.zero();
+   if(!spots.length){probe.intensity=0;return}
+   const dir=new T.Vector3(),c0=[0,0,0],cx=[0,0,0],cy=[0,0,0],cz=[0,0,0];
+   for(const s of spots){
+     if(!s.intensity)continue;
+     const dist=Math.max(.8,s.position.length());
+     const w=Math.min(1.6,s.intensity/(dist*dist*10));
+     dir.copy(s.position).normalize();
+     const r=s.color.r*w,g=s.color.g*w,b=s.color.b*w;
+     c0[0]+=r;c0[1]+=g;c0[2]+=b;
+     cx[0]+=r*dir.x;cx[1]+=g*dir.x;cx[2]+=b*dir.x;
+     cy[0]+=r*dir.y;cy[1]+=g*dir.y;cy[2]+=b*dir.y;
+     cz[0]+=r*dir.z;cz[1]+=g*dir.z;cz[2]+=b*dir.z;
+   }
+   const k0=.886227,k1=.511664;
+   sh.coefficients[0].set(c0[0]*k0,c0[1]*k0,c0[2]*k0);
+   sh.coefficients[1].set(cy[0]*k1,cy[1]*k1,cy[2]*k1);
+   sh.coefficients[2].set(cz[0]*k1,cz[1]*k1,cz[2]*k1);
+   sh.coefficients[3].set(cx[0]*k1,cx[1]*k1,cx[2]*k1);
+   probe.intensity=.11;
  }
 
  // Physical grazing-angle Fresnel rim on skin and fabric. Multiplies
@@ -48,12 +116,14 @@
  // 构建带真实额头/眉弓/眼窝/鼻梁/颧骨/嘴唇/下巴起伏的 3D 雕塑人像，以呈现真实伦勃朗影与鼻侧影。
  function buildMannequin(T){
    const g=new T.Group();
-   const skinMat=new T.MeshStandardMaterial({color:0xe8d2c3,roughness:.52,metalness:.02});
-   const bodyMat=new T.MeshStandardMaterial({color:0xcbd2de,roughness:.74,metalness:.03});
+   const skinMat=new T.MeshPhysicalMaterial({color:0xe8d2c3,roughness:.48,metalness:.01,clearcoat:.14,clearcoatRoughness:.56,sheen:.22,sheenRoughness:.72,sheenColor:new T.Color(0xffe4d6)});
+   const bodyMat=new T.MeshPhysicalMaterial({color:0xcbd2de,roughness:.72,metalness:.02,sheen:.36,sheenRoughness:.66,sheenColor:new T.Color(0xe6eeff)});
+   const hairMat=new T.MeshPhysicalMaterial({color:0x2b2d36,roughness:.44,metalness:.06,sheen:.55,sheenRoughness:.45,sheenColor:new T.Color(0x9aa8c4)});
    applyFresnel(T,skinMat,.18,3.4);
    applyFresnel(T,bodyMat,.24,2.8);
+   applyFresnel(T,hairMat,.35,2.6);
    const standMat=new T.MeshStandardMaterial({color:0x465266,roughness:.55,metalness:.40});
-   const eyeMat=new T.MeshStandardMaterial({color:0x141822,roughness:.06,metalness:.1});
+   const eyeMat=new T.MeshPhysicalMaterial({color:0x141822,roughness:.04,metalness:.05,clearcoat:1,clearcoatRoughness:.04});
 
    // 1. 高细分头部网格并按解剖特征位移塑造五官
    const headGeo=new T.SphereGeometry(.125,52,40);
@@ -88,6 +158,20 @@
    head.position.set(0,1.56,0);
    head.castShadow=true;head.receiveShadow=true;
    g.add(head);
+
+   // 雕塑发冠（仅覆盖头顶与后脑，严格避开额头与五官九点测光区）
+   const hairGeo=new T.SphereGeometry(.131,32,22,0,Math.PI*2,0,Math.PI*.56);
+   const hp=hairGeo.attributes.position;
+   for(let i=0;i<hp.count;i++){
+     let x=hp.getX(i),y=hp.getY(i)*1.16,z=hp.getZ(i);
+     if(z>0){y=Math.max(y,.082);z*=.92}
+     hp.setXYZ(i,x,y,z);
+   }
+   hairGeo.computeVertexNormals();
+   const hairCap=new T.Mesh(hairGeo,hairMat);
+   hairCap.position.set(0,1.565,-.012);hairCap.rotation.x=-.26;
+   hairCap.castShadow=true;hairCap.receiveShadow=true;
+   g.add(hairCap);
 
    // 双眼高光球（真实反射眼神光 Catchlight）
    for(const sx of [-.038,.038]){
@@ -247,7 +331,7 @@
    profiles.set(mode,map);
    return map;
  }
- function emitter(T,L,i){
+ function emitter(T,L,i,withArea=false){
    const kind=lightTarget(L),side=L.angle<0?-1:1;
    const dist=lightDistance(L,i);
    const a=L.angle*Math.PI/180,e=L.height*Math.PI/180,horiz=dist*Math.cos(e);
@@ -270,12 +354,24 @@
      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),roll*rad));
    if(yaw||pitch)tgtVec.set(0,0,Math.max(.01,origin.distanceTo(tgtVec))).applyQuaternion(orientation).add(origin);
    const fresnelLens=ms.shape==='fresnel';
-   const power=(kind==='背景'?10:kind==='轮廓'?19:16)*(fresnelLens?1.22:1)*2**clamp(L.ev||0,-5,2);
+   const areaDims=ms.shape==='octa'?[.85,.85]:ms.shape==='para'?[.75,.75]:ms.shape==='strip'?[.30,1.10]:
+     ms.shape==='tube'?[.10,.95]:ms.shape==='wash'?[.95,.24]:ms.shape==='bounce'?[.85,.85]:null;
+   const useArea=withArea&&ltcReady&&!!areaDims;
+   const totalPower=(kind==='背景'?10:kind==='轮廓'?19:16)*(fresnelLens?1.22:1)*2**clamp(L.ev||0,-5,2);
+   const power=useArea?totalPower*.92:totalPower;
    const spotAngle=clamp(ms.spread*Math.PI/180*(fresnelLens?1.52:1.38),.22,kind==='背景'?1.05:1.22);
    const penumbra=fresnelLens?.42:ms.soft==='硬光'?.20:ms.soft==='柔光'?.88:.58;
    const spot=new T.SpotLight(col,power,11.5,spotAngle,penumbra,1.15);
    spot.position.set(wx,wy,wz);spot.target.position.copy(tgtVec);
    spot.userData.kind=kind;
+   let area=null;
+   if(useArea){
+     const [aw,ah]=areaDims;
+     const areaIntensity=totalPower*.16/(Math.max(.12,aw*ah)*3.2);
+     area=new T.RectAreaLight(col,areaIntensity,aw,ah);
+     area.position.set(wx,wy,wz);
+     area.lookAt(tgtVec);
+   }
    const wide=ms.shape==='wash',tall=ms.shape==='tube'||ms.shape==='strip';
    if(wide||tall||fresnelLens){
      spot.map=beamProfile(T,fresnelLens?'fresnel':wide?'wide':'tall');
@@ -287,7 +383,7 @@
      spot.shadow.bias=-.0005;spot.shadow.normalBias=.02;
      spot.shadow.radius=ms.soft==='柔光'?5.5:ms.soft==='中柔光'?3.5:ms.soft==='中硬光'?2.2:1.2;
    }
-   return {spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide};
+   return {spot,area,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide};
  }
  // Integrate direct irradiance over the finite floor in linear light.
  // Distribute the returned energy across the illuminated area. Each
@@ -489,8 +585,8 @@
    const group=new T.Group(),heads=[];
    for(const p of layout){
      const model=buildMannequin(T),head=new T.Group();
-     // Move the existing head, eyes and ears together around the neck.
-     for(const mesh of model.children.slice(0,5)){mesh.position.y-=1.56;head.add(mesh)}
+     // Move the existing head, hair cap, eyes and ears together around the neck.
+     for(const mesh of model.children.slice(0,6)){mesh.position.y-=1.56;head.add(mesh)}
      head.position.y=1.56;
      head.rotation.set(p.pitch,p.yaw,p.roll,'ZXY');
      model.add(head);model.position.set(p.x,p.y-1.56,p.z);
@@ -723,8 +819,10 @@
    const T=await ensureThree();
    const r=new T.WebGLRenderer({antialias:true,alpha:false,preserveDrawingBuffer:true});
    configure(r);r.setSize(w,h,false);
-   const world=new T.Scene(),room=buildStudioRoom(T),hemi=new T.HemisphereLight();
+   const world=new T.Scene(),room=buildStudioRoom(T),hemi=new T.HemisphereLight(),probe=new T.LightProbe();
    environment(T,world,room,hemi,outdoor);
+   world.environment=studioEnv(T,r,outdoor);
+   world.environmentIntensity=outdoor?.52:.24;
    // Fixed frontal view, just inside the editor's camera prop.
    const cam=photoCamera(T,w/h);
    const lights=new T.Group();
@@ -758,7 +856,7 @@
      black.dispose();
    }
    world.overrideMaterial=null;world.background=background;matte.dispose();
-   world.add(room,hemi,lights);
+   world.add(room,hemi,probe,lights);
    setMaterials(room,mannequin,hemi,r,outdoor?null:profile,outdoor?null:backdrop);
    if(profile&&!outdoor)room.userData.guides.forEach(o=>o.visible=false);
    function region(hint){
@@ -780,16 +878,17 @@
      const next=plan.map((l,i)=>{
        const key=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.returnSide,l.returnMix,l.returnHeight,l.returnAngle,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.ev,l.hex,l.modifier,l.soft]);
        if(last[i]?.key===key)return last[i];
-       const beam=emitter(T,l,i),{spot}=beam;
+       const beam=emitter(T,l,i),{spot,area}=beam;
        const bounce=reflect&&!outdoor?floorReturn(T,beam,mannequin,room.userData.floor,shadowBudget(plan.length,i)):null;
        if(!outdoor)roomReturn(T,l,spot);
        spot.shadow.autoUpdate=false;spot.shadow.needsUpdate=true;
-       return {key,spot,bounce};
+       return {key,spot,area,bounce};
      });
      lights.clear();
      last.forEach(({spot,bounce},i)=>{if(spot!==next[i]?.spot){spot.shadow.dispose();if(bounce)disposeTree(bounce)}});
      last=next;
-     for(const {spot,bounce} of next){lights.add(spot,spot.target);if(bounce)lights.add(bounce)}
+     for(const {spot,area,bounce} of next){lights.add(spot,spot.target);if(area)lights.add(area);if(bounce)lights.add(bounce)}
+     updateLightProbe(T,probe,outdoor?[]:next.map(q=>q.spot));
      if(receivers||room.userData.receivers)receiverLight(room,mannequin,next.map(q=>q.spot),receivers);
      r.render(world,cam);
      if(r.getContext().isContextLost())throw Error('3D 影棚渲染中断，本次参数未应用');
@@ -808,15 +907,15 @@
  }
  function buildLightRig(T,L,i,isSel){
    const g=new T.Group();
-   const sourceBeam=emitter(T,L,i),{spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
+   const sourceBeam=emitter(T,L,i,true),{spot,area,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
    const muted=mutedPreview.has(L);
-   if(muted)spot.intensity=0;
+   if(muted){spot.intensity=0;if(area)area.intensity=0}
    if(!outdoorMode)roomReturn(T,L,spot);
    if(!outdoorMode&&rigState.floorEnabled!==false){
      const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,shadowBudget(rigState.lights.length,i));
      if(bounce)g.add(bounce);
    }
-   if(framed()){g.add(spot,spot.target);return g}
+   if(framed()){g.add(spot,spot.target);if(area)g.add(area);return g}
    labelAnchors.push({i,role:L.role+(muted?'（关）':''),mod:modName,hex:L.hex,label:L.label,isSel,center:spot.position,pos:new T.Vector3(wx,wy+(isSel?.66:.32),wz)});
 
    // 1. 金属灯架三脚架
@@ -965,6 +1064,7 @@
    g.add(head);
 
    g.add(spot,spot.target);
+   if(area)g.add(area);
    return g;
  }
 
@@ -1048,9 +1148,10 @@
    pickables=[];labelAnchors=[];
    const sel=clamp(rigState.selected,0,rigState.lights.length-1);
    rigState.lights.forEach((L,i)=>lightGroup.add(buildLightRig(THREE,L,i,i===sel)));
+   const spots=lightGroup.children.flatMap(group=>group.children.filter(o=>o.isSpotLight&&o.userData.kind));
+   if(probeLight)updateLightProbe(THREE,probeLight,outdoorMode?[]:spots);
    const profile=outdoorMode?null:deepReview.applied(true)?.reflection?.profile;
    if(profile||roomGroup.userData.receivers){
-     const spots=lightGroup.children.flatMap(group=>group.children.filter(o=>o.isSpotLight&&o.userData.kind));
      receiverLight(roomGroup,subject,spots,profile);
    }
    renderOnce();
@@ -1062,6 +1163,7 @@
    outdoorMode=!!on;
    if(!scene||!THREE)return;
    environment(THREE,scene,roomGroup,hemiLight,outdoorMode);
+   if(renderer){scene.environment=studioEnv(THREE,renderer,outdoorMode);scene.environmentIntensity=outdoorMode?.52:.24}
    syncLights();
  }
  function setPreset(mode){
@@ -1084,6 +1186,8 @@
      // 极低环境底光，确保影棚灯光主次和阴影立体感分明
      hemiLight=new T.HemisphereLight();
      scene.add(hemiLight);
+     probeLight=new T.LightProbe();
+     scene.add(probeLight);
      roomGroup=buildStudioRoom(T);
      environment(T,scene,roomGroup,hemiLight,rigState.sceneMode==='outdoor');
      scene.add(roomGroup);
@@ -1098,6 +1202,7 @@
      activeCanvas=renderer.domElement;
      activeCanvas.className='studio3d-canvas';
    }
+   if(scene&&renderer){scene.environment=studioEnv(T,renderer,outdoorMode);scene.environmentIntensity=outdoorMode?.52:.24}
    hostEl=container;
    container.replaceChildren(activeCanvas);
    bindEvents(activeCanvas);

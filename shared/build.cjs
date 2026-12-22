@@ -38,7 +38,7 @@ function bundle(){
 function stageAiDir(){
  const manifest=require('./ai-assets.json');
  const models=lean?[]:Object.keys(manifest).filter(k=>manifest[k].model);
- const {cwd}=verifyAssets(['vision.tgz',...models,'ort-web.tgz','three.module.min.js','three.core.min.js']);
+ const {cwd}=verifyAssets(['vision.tgz',...models,'ort-web.tgz','three.module.min.js','three.core.min.js','RectAreaLightTexturesLib.js']);
  const out=path.join(output,'ai');
  fs.mkdirSync(out,{recursive:true});
  const visionEntries=['package/vision_bundle.mjs','package/wasm/vision_wasm_internal.js','package/wasm/vision_wasm_internal.wasm','package/wasm/vision_wasm_nosimd_internal.js','package/wasm/vision_wasm_nosimd_internal.wasm'];
@@ -46,6 +46,8 @@ function stageAiDir(){
  for(const src of [...models,'three.module.min.js','three.core.min.js',...visionEntries]){
    fs.copyFileSync(path.join(cwd,src),path.join(out,path.basename(src)));
  }
+ fs.writeFileSync(path.join(out,'RectAreaLightTexturesLib.js'),
+   fs.readFileSync(path.join(cwd,'RectAreaLightTexturesLib.js'),'utf8').replace("from 'three'","from './three.module.min.js'"));
  const ortEntries=['package/dist/ort.webgpu.min.mjs','package/dist/ort-wasm-simd-threaded.asyncify.mjs','package/dist/ort-wasm-simd-threaded.asyncify.wasm'];
  execFileSync('tar',['-xzf','ort-web.tgz','--strip-components=2','-C',out,...ortEntries],{cwd});
  console.log('Staged offline AI assets in',out);

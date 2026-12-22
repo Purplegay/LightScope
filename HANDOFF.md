@@ -2,6 +2,16 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.0 工业级 Three.js PBR 光照升级（RectAreaLight + PMREM IBL + LightProbe GI）
+
+**当前结论**　1.37.0 已更新到 `C:\LightScope`。在 Three.js `0.175.0` 内全面引入成熟工业级物理光照管线与写实人像材质升级：
+1. **真实矩形面光源 `RectAreaLight`（LTC 线性变换余弦物理面积光）**：引入官方 `three@0.175.0` 的 `RectAreaLightTexturesLib.js`（已纳入 `ai-assets.json` SHA-256 离线校验与 `build.cjs` 离线分发），为八角柔光箱、深口抛物线、条形柔光箱、RGB 灯管、洗墙灯、反光板同步挂接物理面积光（`SpotLight` 76% 负责真实阴影与聚光轮廓 + `RectAreaLight` 24% 负责真实矩形面积高光与柔和包裹，关灯同步归零）。
+2. **程序化 `PMREMGenerator` 物理影棚环境反射（IBL）**：构建零外部贴图依赖的影棚微缩环境，经 `PMREMGenerator` 生成实时 PBR 环境贴图挂接至主舞台与复核机位（室内 `0.24` / 户外 `0.52`），提升皮肤皮脂、眼神光球、金属灯架与地板质感。
+3. **动态 9 阶球谐全局光照探针（`LightProbe` Studio GI）**：根据当前开启的所有 3D 光源方向、颜色与能量实时合成一阶球谐环境漫反射（强度 `0.11`，关灯严格归零）。
+4. **`MeshPhysicalMaterial` 写实材质与立体发廓**：人台皮肤升级为 `clearcoat + sheen` 微表面材质，衣料升级为织物 `sheen` 材质，并新增贴合头顶与后脑的雕塑发冠（严格避开额头与九点五官测光区，同步更新多人 `groupSubject` 头部节点切片）。
+
+---
+
 ## 接手先读 · 1.36.23 物理体积光束重构、柔光软阴影与高调白棚防误判
 
 **当前结论**　1.36.23 已更新到 `C:\LightScope`。解决 3D 影棚舞台中「塑料纸硬边圆锥光束」与高调白棚人像「自然暖肤色被误判为红色轮廓灯」两大痛点：

@@ -36,5 +36,9 @@
   "three.core.min.js": {
     "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/build/three.core.min.js",
     "sha256": "A3287536357B580F226FF2522AA3BE77E8F7DA3A3D945543A900C4EC4EACAB80"
+  },
+  "RectAreaLightTexturesLib.js": {
+    "url": "https://cdn.jsdelivr.net/npm/three@0.175.0/examples/jsm/lights/RectAreaLightTexturesLib.js",
+    "sha256": "AC68038B062987475D9FE039151B497C73BBC4E590EE687ADE20F5B44D191C7B"
   }
 }
