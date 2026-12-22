@@ -50,8 +50,8 @@
    const g=new T.Group();
    const skinMat=new T.MeshStandardMaterial({color:0xe8d2c3,roughness:.52,metalness:.02});
    const bodyMat=new T.MeshStandardMaterial({color:0xcbd2de,roughness:.74,metalness:.03});
-   applyFresnel(T,skinMat,.24,3.2);
-   applyFresnel(T,bodyMat,.28,2.8);
+   applyFresnel(T,skinMat,.18,3.4);
+   applyFresnel(T,bodyMat,.24,2.8);
    const standMat=new T.MeshStandardMaterial({color:0x465266,roughness:.55,metalness:.40});
    const eyeMat=new T.MeshStandardMaterial({color:0x141822,roughness:.06,metalness:.1});
 
@@ -285,6 +285,7 @@
      spot.castShadow=true;
      spot.shadow.mapSize.set(1024,1024);
      spot.shadow.bias=-.0005;spot.shadow.normalBias=.02;
+     spot.shadow.radius=ms.soft==='柔光'?5.5:ms.soft==='中柔光'?3.5:ms.soft==='中硬光'?2.2:1.2;
    }
    return {spot,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide};
  }
@@ -524,6 +525,7 @@
    }
    mesh.userData.tiles=[...tiles.values()].map(tile=>tile.expandByScalar(.012));
    mesh.material.userData.fabric=true;
+   if(!data.garment)applyFresnel(T,mesh.material,.20,3.0);
    fabricFinish(T,mesh,data.finish);
    return mesh;
  }
@@ -928,13 +930,37 @@
    head.add(pickSphere);
    pickables.push(pickSphere);
 
-   // 3. 柔和 3D 体积光锥
-   const beamLen=Math.min(2.1,head.position.distanceTo(tgtVec)*.88);
-   const beamRad=clamp(ms.spread*.016,.18,.68);
-   const beamGeo=new T.ConeGeometry(beamRad,beamLen,20,1,true);
+   // 3. 柔和物理体积光束（截顶发光面光台 + 轴向渐隐 + 视角边缘菲涅尔羽化，消除硬塑料圆锥）
+   const beamLen=Math.min(2.05,head.position.distanceTo(tgtVec)*.84);
+   const headRad=ms.shape==='octa'||ms.shape==='para'||ms.shape==='bounce'?.20:ms.shape==='dish'?.16:
+     ms.shape==='fresnel'?.095:ms.shape==='strip'||ms.shape==='wash'?.10:ms.shape==='snoot'?.055:.045;
+   const beamRad=Math.max(headRad*1.35,clamp(ms.spread*.016,.18,.64));
+   const beamGeo=new T.CylinderGeometry(headRad,beamRad,beamLen,24,1,true);
    beamGeo.translate(0,-beamLen/2,0);beamGeo.rotateX(-Math.PI/2);
-   beamGeo.scale(tall?.5:1,wide?.5:1,1);
-   const beam=new T.Mesh(beamGeo,new T.MeshBasicMaterial({color:col,transparent:true,opacity:L.isRgb?(isSel?.30:.18):(isSel?.20:.10),depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending}));
+   beamGeo.scale(tall?.55:1,wide?.55:1,1);
+   const beamOp=L.isRgb?(isSel?.32:.15):(isSel?.22:.09);
+   const beamMat=new T.ShaderMaterial({
+     uniforms:{uColor:{value:col.clone()},uOpacity:{value:beamOp}},
+     vertexShader:`varying vec2 vUv; varying vec3 vNorm; varying vec3 vView;
+       void main(){
+         vUv = uv;
+         vec4 mv = modelViewMatrix * vec4(position, 1.);
+         vNorm = normalize(normalMatrix * normal);
+         vView = normalize(-mv.xyz);
+         gl_Position = projectionMatrix * mv;
+       }`,
+     fragmentShader:`uniform vec3 uColor; uniform float uOpacity;
+       varying vec2 vUv; varying vec3 vNorm; varying vec3 vView;
+       void main(){
+         float axial = pow(clamp(vUv.y, 0., 1.), 1.8) * smoothstep(0., .18, vUv.y) * smoothstep(1., .92, vUv.y);
+         float edge = pow(abs(dot(normalize(vNorm), normalize(vView))), 1.75);
+         float alpha = axial * edge * uOpacity;
+         if(alpha < .002) discard;
+         gl_FragColor = vec4(uColor, alpha);
+       }`,
+     transparent:true,depthWrite:false,side:T.DoubleSide,blending:T.AdditiveBlending
+   });
+   const beam=new T.Mesh(beamGeo,beamMat);
    beam.visible=!muted;head.add(beam);
    g.add(head);
 

@@ -328,6 +328,19 @@
      reEstimateRig(0);
    }
  }
+ // High-key white studio: warm natural skin next to a bright white backdrop
+ // must not be mistaken for a red rim lamp.
+ for(const sign of [-1,1]){
+   const w=160,h=160,frame=new ImageData(w,h),masks=Array.from({length:6},()=>new Uint8Array(w*h));
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const u=sign>0?x:w-1-x,i=y*w+x,fg=u>=40&&u<112&&y>=20&&y<148;
+     masks[fg?2:0][i]=255;
+     const rgb=!fg?[248,248,250]:(u>=104?[228,176,160]:[208,158,144]);
+     frame.data.set([...rgb,255],i*4);
+   }
+   const seg={w,h,rect:[0,0,w,h],masks};
+   if(rimEvidence(prepare(frame),null,seg).length)throw Error('High-key warm skin mistaken for red rim '+sign);
+ }
  // A broad two-colour wash illuminating both backdrop and adjacent clothing
  // (even when one side spills slightly past centre) must produce washes and
  // a matching subject rim without breaking single-side sleeve/paint guards.

@@ -527,6 +527,9 @@ function rimEvidence(p,rect,seg){
    // Retain the contrast check unless the skin gradient corroborates it.
    const tint=skinRimColor(p,rect,seg,side,m.hue);
    if(!tint&&q.n<=other.n*1.2)continue;
+   // In high-key white studios, warm natural skin next to a bright white wall
+   // is darker than the backdrop and must not be mistaken for a red rim lamp.
+   if(!tint&&(m.hue<42||m.hue>342)&&m.sat<.46&&q.contrast/q.n<-10)continue;
    const color=tint?lightColorMeta(tint):m;
    hits.push({role:'轮廓',angle:side*106,height:24,energy:.65*Math.hypot(...rgb),linRgb:tint||rgb,hue:color.hue,skinRim:!!tint,local:true,
      edgeContrast:q.contrast/q.n,support:q.n,priority:(tint?q.n:q.n-other.n)*Math.min(2,q.wall/(other.wall+1)),
