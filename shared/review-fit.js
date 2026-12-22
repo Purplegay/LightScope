@@ -673,7 +673,7 @@ const reviewFit=(()=>{
              if(pair&&hair)seeds.push({name:'对侧补光与发灯',plan:[...pair.plan,hair],on:reflect});
            }
            // Compare beam spread and retain both rear edges.
-           for(const modifier of ['八角柔光箱','雷达罩']){
+           for(const modifier of ['八角柔光箱','雷达罩','菲涅尔聚光灯']){
              const {soft,spread}=modifierSpec(modifier);
              const lamp={...aim,modifier,soft,spread,height:24};
              seeds.push({name:'主灯光束 · '+modifier,plan:[lamp,...starting.slice(1)],on:reflect});

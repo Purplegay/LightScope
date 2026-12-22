@@ -46,7 +46,7 @@ function colorStudy(s){
 function escHtml(s){return String(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function hlLighting(text){
  const s=escHtml(text);
- const re=/(八角柔光箱|深口抛物线|条形柔光箱|束光筒\/裸灯|束光筒|柔光箱|雷达罩|RGB\s*灯管|洗墙灯|反光板|黑旗|裸灯|聚光筒)|(画面[左右]侧(?:后方|前方|正侧)?|相机正前|正后方|左前方|右前方|左后方|右后方|仰角\s*\d+°|[+-]?\d+°)|([+-]?\d+(?:\.\d+)?\s*EV|硬光|中柔光|柔光|蓝紫\s*RGB|青蓝\s*RGB|粉紫\s*RGB|品红\s*RGB|蓝\s*RGB|紫\s*RGB|中性白|暖白|冷白|地面阴影|高光穿光|眼神光|鼻影)/g;
+ const re=/(八角柔光箱|深口抛物线|条形柔光箱|菲涅尔聚光灯|菲涅尔|束光筒\/裸灯|束光筒|柔光箱|雷达罩|RGB\s*灯管|洗墙灯|反光板|黑旗|裸灯|聚光筒)|(画面[左右]侧(?:后方|前方|正侧)?|相机正前|正后方|左前方|右前方|左后方|右后方|仰角\s*\d+°|[+-]?\d+°)|([+-]?\d+(?:\.\d+)?\s*EV|中硬光|硬光|中柔光|柔光|蓝紫\s*RGB|青蓝\s*RGB|粉紫\s*RGB|品红\s*RGB|蓝\s*RGB|紫\s*RGB|中性白|暖白|冷白|地面阴影|高光穿光|眼神光|鼻影)/g;
  return s.replace(re,(m,mod,pos,val)=>mod?'<u class="hl-mod" data-mod="'+mod+'">'+mod+'</u>':pos?'<u class="hl-pos">'+pos+'</u>':'<u class="hl-val">'+val+'</u>');
 }
 function lightReading(s){

@@ -137,6 +137,7 @@ const rigModifiers=[
  {name:'深口抛物线',shape:'para',spread:22,soft:'中柔光',desc:'深抛物面聚拢光线，既有柔光过渡又有立体反差，适合商业人像主/辅灯。'},
  {name:'条形柔光箱',shape:'strip',spread:16,soft:'中柔光',desc:'细长竖向控光，光线集中不乱溢，最适合侧逆轮廓光与发丝勾边。'},
  {name:'雷达罩',shape:'dish',spread:18,soft:'中柔光',desc:'硬中带柔的时尚人像神器，中心遮光片让高光通透、阴影边缘利落。'},
+ {name:'菲涅尔聚光灯',shape:'fresnel',spread:14,soft:'中硬光',desc:'同心阶梯菲涅尔透镜，中心光核聚拢、边缘柔和羽化，电影级主光与强轮廓光利器。'},
  {name:'束光筒/裸灯',shape:'snoot',spread:11,soft:'硬光',desc:'强方向性硬光，阴影锐利、穿透力极强，适合打穿背光与局部强聚光。'},
  {name:'RGB 灯管',shape:'tube',spread:24,soft:'柔光',desc:'便携细长彩色发光管，适合近距离氛围染色、地面/侧脸 RGB 撞色补光。'},
  {name:'洗墙灯',shape:'wash',spread:32,soft:'柔光',desc:'低位宽幅均匀铺色，专门打在背景墙/幕布上制造大面积色彩渐变。'},
@@ -158,10 +159,11 @@ function modifierSpec(name){
  if(s.includes('抛物'))return rigModifiers[1];
  if(s.includes('条形'))return rigModifiers[2];
  if(s.includes('雷达'))return rigModifiers[3];
- if(s.includes('束光')||s.includes('裸灯')||s.includes('聚光'))return rigModifiers[4];
- if(s.includes('灯管')||s.includes('RGB'))return rigModifiers[5];
- if(s.includes('洗墙'))return rigModifiers[6];
- if(s.includes('反光'))return rigModifiers[7];
+ if(s.includes('菲涅尔')||/fresnel/i.test(s))return rigModifiers[4];
+ if(s.includes('束光')||s.includes('裸灯')||s.includes('聚光'))return rigModifiers[5];
+ if(s.includes('灯管')||s.includes('RGB'))return rigModifiers[6];
+ if(s.includes('洗墙'))return rigModifiers[7];
+ if(s.includes('反光'))return rigModifiers[8];
  if(s.includes('黑旗'))return {name:'黑旗/吸光板',shape:'flag',spread:0,soft:'控溢光',desc:'黑色吸光布挡住多余溢光，压暗阴影面、提升画面立体反差。'};
  return rigModifiers[0];
 }

@@ -25,11 +25,33 @@
    return loading;
  }
 
+ // Physical grazing-angle Fresnel rim on skin and fabric. Multiplies
+ // real shadowed directDiffuse so unlit backs never glow artificially.
+ function applyFresnel(T,mat,strength,power){
+   const u=mat.userData.fresnel={value:new T.Vector2(strength,power)};
+   const previous=mat.onBeforeCompile,key=mat.customProgramCacheKey();
+   mat.customProgramCacheKey=()=>key+'-fresnel';
+   mat.onBeforeCompile=function(shader,renderer){
+     previous.call(this,shader,renderer);
+     shader.uniforms.fresnelParams=u;
+     shader.fragmentShader='uniform vec2 fresnelParams;\n'+shader.fragmentShader.replace(
+       '#include <lights_fragment_end>',`#include <lights_fragment_end>
+       {
+         float nv = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0., 1.);
+         float rim = pow(1. - nv, fresnelParams.y) * fresnelParams.x;
+         reflectedLight.directSpecular += reflectedLight.directDiffuse * rim;
+       }`);
+   };
+   mat.needsUpdate=true;
+ }
+
  // 构建带真实额头/眉弓/眼窝/鼻梁/颧骨/嘴唇/下巴起伏的 3D 雕塑人像，以呈现真实伦勃朗影与鼻侧影。
  function buildMannequin(T){
    const g=new T.Group();
    const skinMat=new T.MeshStandardMaterial({color:0xe8d2c3,roughness:.52,metalness:.02});
    const bodyMat=new T.MeshStandardMaterial({color:0xcbd2de,roughness:.74,metalness:.03});
+   applyFresnel(T,skinMat,.24,3.2);
+   applyFresnel(T,bodyMat,.28,2.8);
    const standMat=new T.MeshStandardMaterial({color:0x465266,roughness:.55,metalness:.40});
    const eyeMat=new T.MeshStandardMaterial({color:0x141822,roughness:.06,metalness:.1});
 
@@ -204,17 +226,25 @@
  // One linear, soft-edged projection per aspect. Shadow camera up follows
  // the physical modifier, so the long axis rolls even at steep pitches.
  const profiles=new Map();
- function beamProfile(T,wide){
-   if(profiles.has(wide))return profiles.get(wide);
+ function beamProfile(T,mode){
+   if(profiles.has(mode))return profiles.get(mode);
    const n=64,data=new Uint8Array(n*n*4);
    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-     const t=clamp((Math.abs(((wide?y:x)+.5)*2/n-1)-.12)/.63,0,1);
-     const v=Math.round(255*(1-.85*t*t*(3-2*t)));
+     let v;
+     if(mode==='fresnel'){
+       // Concentric Fresnel lens optics: crisp luminous core with smooth feathered falloff.
+       const dx=(x+.5)*2/n-1,dy=(y+.5)*2/n-1,r=Math.min(1,Math.hypot(dx,dy));
+       const core=Math.exp(-3.4*r*r),halo=Math.max(0,1-r*r);
+       v=Math.round(255*clamp(.68*core+.32*halo,0,1));
+     }else{
+       const t=clamp((Math.abs(((mode==='wide'?y:x)+.5)*2/n-1)-.12)/.63,0,1);
+       v=Math.round(255*(1-.85*t*t*(3-2*t)));
+     }
      data.set([v,v,v,255],(y*n+x)*4);
    }
    const map=new T.DataTexture(data,n,n,T.RGBAFormat);
    map.magFilter=map.minFilter=T.LinearFilter;map.needsUpdate=true;
-   profiles.set(wide,map);
+   profiles.set(mode,map);
    return map;
  }
  function emitter(T,L,i){
@@ -239,15 +269,16 @@
      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(1,0,0),-pitch*rad))
      .multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),roll*rad));
    if(yaw||pitch)tgtVec.set(0,0,Math.max(.01,origin.distanceTo(tgtVec))).applyQuaternion(orientation).add(origin);
-   const power=(kind==='背景'?10:kind==='轮廓'?19:16)*2**clamp(L.ev||0,-5,2);
-   const spotAngle=clamp(ms.spread*Math.PI/180*1.38,.22,kind==='背景'?1.05:1.22);
-   const penumbra=ms.soft==='硬光'?.20:ms.soft==='柔光'?.88:.58;
+   const fresnelLens=ms.shape==='fresnel';
+   const power=(kind==='背景'?10:kind==='轮廓'?19:16)*(fresnelLens?1.22:1)*2**clamp(L.ev||0,-5,2);
+   const spotAngle=clamp(ms.spread*Math.PI/180*(fresnelLens?1.52:1.38),.22,kind==='背景'?1.05:1.22);
+   const penumbra=fresnelLens?.42:ms.soft==='硬光'?.20:ms.soft==='柔光'?.88:.58;
    const spot=new T.SpotLight(col,power,11.5,spotAngle,penumbra,1.15);
    spot.position.set(wx,wy,wz);spot.target.position.copy(tgtVec);
    spot.userData.kind=kind;
    const wide=ms.shape==='wash',tall=ms.shape==='tube'||ms.shape==='strip';
-   if(wide||tall){
-     spot.map=beamProfile(T,wide);
+   if(wide||tall||fresnelLens){
+     spot.map=beamProfile(T,fresnelLens?'fresnel':wide?'wide':'tall');
      spot.shadow.camera.up.copy(up).applyQuaternion(orientation);
    }
    if(i<4){
@@ -847,6 +878,22 @@
      dish.rotation.x=Math.PI/2;dish.position.z=-.04;head.add(dish);
      const face=new T.Mesh(new T.CircleGeometry(.175,24),diffMat);
      face.position.z=.003;head.add(face);hitMesh=dish;
+   }else if(ms.shape==='fresnel'){
+     const barrel=new T.Mesh(new T.CylinderGeometry(.115,.12,.22,22),housingMat);
+     barrel.rotation.x=Math.PI/2;barrel.position.z=-.08;head.add(barrel);
+     const lens=new T.Mesh(new T.CircleGeometry(.102,22),diffMat);
+     lens.position.z=.032;head.add(lens);
+     const ringMat=new T.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:muted?0:.45});
+     for(const r of [.04,.072,.098]){
+       const ring=new T.Mesh(new T.RingGeometry(r-.005,r,24),ringMat);
+       ring.position.z=.035;head.add(ring);
+     }
+     for(let k=0;k<4;k++){
+       const a=k*Math.PI/2,flap=new T.Mesh(new T.PlaneGeometry(.12,.08),housingMat);
+       flap.position.set(Math.cos(a)*.13,Math.sin(a)*.13,.055);
+       flap.rotation.z=a+Math.PI/2;flap.rotation.x=-.45;head.add(flap);
+     }
+     hitMesh=barrel;
    }else if(ms.shape==='snoot'){
      const cup=new T.Mesh(new T.CylinderGeometry(.06,.11,.20,18),housingMat);
      cup.rotation.x=Math.PI/2;cup.position.z=-.07;head.add(cup);
