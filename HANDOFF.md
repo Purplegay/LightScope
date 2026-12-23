@@ -2,6 +2,12 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.4 修复多灯 3D 影棚 WebGL 16 纹理槽溢出导致头雕/幕布隐形
+
+**当前结论**　1.37.4 已更新到 `C:\LightScope`。修复 5 灯全开且启用 `RectAreaLight` + 多投影附件（`strip`/`fresnel`/`wash`）+ `PMREM` 时，4 张主阴影图 + 5 张地板回光阴影图 + 4 张投影贴图 + 2 张 LTC 表 + 1 张环境贴图恰好占满 WebGL `MAX_TEXTURE_IMAGE_UNITS = 16`，导致额外挂接 `normalMap` 的 `skinMat`（头雕）与挂接 `roughnessMap` 的地板/无影幕布达到 17 槽被 ANGLE/D3D11 静默丢弃的问题。移除 `skinMat.normalMap` 与 `floorMat`/`cycMat` 的 `roughnessMap`（保留全部零纹理槽的 `applySkinSSS` 次表面散射、`applyFresnel`、`RectAreaLight`、`PMREM`、灯头光学光晕及主舞台/`openReview` 增量缓存），确保多灯 3D 影棚严格满足 `≤ 16` 纹理槽上限。
+
+---
+
 ## 接手先读 · 1.37.3 openReview 几何不变快路径与主舞台微粗糙度 PBR 材质
 
 **当前结论**　1.37.3 已更新到 `C:\LightScope`。围绕自动拟合/深度推理高频试灯性能与主舞台环境质感同步升级：

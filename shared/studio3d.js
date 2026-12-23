@@ -4,7 +4,7 @@
  let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
  let subject=null,subjectData=null;
  let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false,headScanGeo=null;
- let skinNormTex=null,glowSpriteTex=null,roomRoughTex={},liveRigCache=[],liveCacheSubject=null,syncRaf=0;
+ let glowSpriteTex=null,liveRigCache=[],liveCacheSubject=null,syncRaf=0;
  const presets={
    '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
    'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
@@ -108,77 +108,6 @@
    probe.intensity=.11;
  }
 
- // Procedural seamless micro-skin pore normal map (zero external asset cost)
- // so RectAreaLight & PMREM highlights break up like real skin instead of smooth plaster.
- function skinMicroNormal(T){
-   if(skinNormTex)return skinNormTex;
-   const n=128,h=new Float32Array(n*n);
-   const hash=(x,y)=>{
-     const s=Math.sin(((x%n+n)%n)*127.1+((y%n+n)%n)*311.7)*43758.5453;
-     return s-Math.floor(s);
-   };
-   const vnoise=(x,y,freq)=>{
-     const fx=x*freq/n,fy=y*freq/n,ix=Math.floor(fx),iy=Math.floor(fy);
-     const ux=fx-ix,uy=fy-iy,sx=ux*ux*(3-2*ux),sy=uy*uy*(3-2*uy);
-     const a=hash(ix,iy),b=hash(ix+1,iy),c=hash(ix,iy+1),d=hash(ix+1,iy+1);
-     return a+(b-a)*sx+(c-a)*sy+(a-b-c+d)*sx*sy;
-   };
-   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-     h[y*n+x]=.55*vnoise(x,y,32)+.30*vnoise(x,y,64)+.15*hash(x,y);
-   }
-   const data=new Uint8Array(n*n*4);
-   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-     const xm=(x-1+n)%n,xp=(x+1)%n,ym=(y-1+n)%n,yp=(y+1)%n;
-     const dx=(h[y*n+xp]-h[y*n+xm])*1.35,dy=(h[yp*n+x]-h[ym*n+x])*1.35;
-     const len=Math.hypot(dx,dy,1);
-     data.set([
-       Math.round(((-dx/len)*.5+.5)*255),
-       Math.round(((-dy/len)*.5+.5)*255),
-       Math.round(((1/len)*.5+.5)*255),
-       255
-     ],(y*n+x)*4);
-   }
-   const tex=new T.DataTexture(data,n,n,T.RGBAFormat);
-   tex.wrapS=tex.wrapT=T.RepeatWrapping;
-   tex.repeat.set(14,14);
-   tex.magFilter=tex.minFilter=T.LinearFilter;
-   tex.needsUpdate=true;
-   skinNormTex=tex;
-   return tex;
- }
-
- // Procedural seamless studio floor & cyclorama roughness textures (display-only,
- // keeps albedo identical while giving RectAreaLight & PMREM realistic matte variation).
- function studioRoughTex(T,kind){
-   if(roomRoughTex[kind])return roomRoughTex[kind];
-   const n=128,data=new Uint8Array(n*n*4);
-   const hash=(x,y)=>{
-     const s=Math.sin(((x%n+n)%n)*91.7+((y%n+n)%n)*269.5)*43758.5453;
-     return s-Math.floor(s);
-   };
-   const vnoise=(x,y,freq)=>{
-     const fx=x*freq/n,fy=y*freq/n,ix=Math.floor(fx),iy=Math.floor(fy);
-     const ux=fx-ix,uy=fy-iy,sx=ux*ux*(3-2*ux),sy=uy*uy*(3-2*uy);
-     const a=hash(ix,iy),b=hash(ix+1,iy),c=hash(ix,iy+1),d=hash(ix+1,iy+1);
-     return a+(b-a)*sx+(c-a)*sy+(a-b-c+d)*sx*sy;
-   };
-   const lo=kind==='floor'?.70:.84,hi=kind==='floor'?.84:.93;
-   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-     const v=kind==='floor'
-       ?(.50*vnoise(x,y,8)+.32*vnoise(x,y,24)+.18*hash(x,y))
-       :(.60*vnoise(x,y,16)+.25*vnoise(x,y,48)+.15*hash(x,y));
-     const g=Math.round((lo+(hi-lo)*clamp(v,0,1))*255);
-     data.set([g,g,g,255],(y*n+x)*4);
-   }
-   const tex=new T.DataTexture(data,n,n,T.RGBAFormat);
-   tex.wrapS=tex.wrapT=T.RepeatWrapping;
-   tex.repeat.set(kind==='floor'?6:5,kind==='floor'?6:3);
-   tex.magFilter=tex.minFilter=T.LinearFilter;
-   tex.needsUpdate=true;
-   roomRoughTex[kind]=tex;
-   return tex;
- }
-
  // Soft radial Gaussian glow sprite texture for studio fixture optical bloom (display-only).
  function fixtureGlowTex(T){
    if(glowSpriteTex)return glowSpriteTex;
@@ -196,7 +125,8 @@
    return tex;
  }
 
- // Physically-driven dermal Subsurface Scattering (SSS) terminator warmth.
+ // Physically-driven dermal Subsurface Scattering (SSS) terminator warmth
+ // + zero-sampler procedural micro-skin sheen breakup (avoids exceeding WebGL's 16 texture units).
  // Modulates real shadowed directDiffuse near the shadow terminator & grazing edges
  // while preserving overall luminance; strictly zero when lights are off.
  function applySkinSSS(T,mat,strength=.26){
@@ -244,7 +174,7 @@
  // 构建带真实额头/眉弓/眼窝/鼻梁/颧骨/嘴唇/下巴起伏的 3D 雕塑人像，以呈现真实伦勃朗影与鼻侧影。
  function buildMannequin(T){
    const g=new T.Group();
-   const skinMat=new T.MeshPhysicalMaterial({color:0xe8d2c3,roughness:.47,metalness:.01,clearcoat:.14,clearcoatRoughness:.54,sheen:.24,sheenRoughness:.70,sheenColor:new T.Color(0xffe0cf),normalMap:skinMicroNormal(T),normalScale:new T.Vector2(.085,.085)});
+   const skinMat=new T.MeshPhysicalMaterial({color:0xe8d2c3,roughness:.47,metalness:.01,clearcoat:.14,clearcoatRoughness:.54,sheen:.24,sheenRoughness:.70,sheenColor:new T.Color(0xffe0cf)});
    const bodyMat=new T.MeshPhysicalMaterial({color:0xcbd2de,roughness:.72,metalness:.02,sheen:.36,sheenRoughness:.66,sheenColor:new T.Color(0xe6eeff)});
    const hairMat=new T.MeshPhysicalMaterial({color:0x2b2d36,roughness:.44,metalness:.06,sheen:.55,sheenRoughness:.45,sheenColor:new T.Color(0x9aa8c4)});
    applySkinSSS(T,skinMat,.26);
@@ -345,7 +275,7 @@
  function buildStudioRoom(T,detailed=false){
    const g=new T.Group();
    // 1. 专业影棚浅灰白地板（如实反射蓝/紫/品红 RGB 氛围光与清晰地面人影！）
-   const floorMat=new T.MeshStandardMaterial({color:0x7c8696,roughness:detailed?1:.76,metalness:.04,roughnessMap:detailed?studioRoughTex(T,'floor'):null});
+   const floorMat=new T.MeshStandardMaterial({color:0x7c8696,roughness:.76,metalness:.04});
    const floor=new T.Mesh(new T.PlaneGeometry(10,10),floorMat);
    floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;g.add(floor);
 
@@ -386,7 +316,7 @@
    cycGeo.setAttribute('position',new T.Float32BufferAttribute(verts,3));
    cycGeo.setIndex(idx);cycGeo.computeVertexNormals();
    cycGeo.setAttribute('color',new T.BufferAttribute(new Float32Array(verts.length).fill(1),3));
-   const cycMat=new T.MeshStandardMaterial({vertexColors:true,color:0xa8b2c2,roughness:detailed?1:.88,metalness:.01,roughnessMap:detailed?studioRoughTex(T,'wall'):null,side:T.DoubleSide});
+   const cycMat=new T.MeshStandardMaterial({vertexColors:true,color:0xa8b2c2,roughness:.88,metalness:.01,side:T.DoubleSide});
    const cyc=new T.Mesh(cycGeo,cycMat);
    cyc.receiveShadow=true;g.add(cyc);
    g.userData.floor=floorMat;g.userData.wall=cycMat;g.userData.backdrop=cyc;
