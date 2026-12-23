@@ -89,7 +89,19 @@
     }
   }
 
-  function inspectText(text) {
+  function isChatContext() {
+    if (/\/(notification|message|chat|im)\b/i.test(location.pathname)) return true;
+    return !!document.querySelector('textarea[placeholder*="发消息"], [contenteditable][placeholder*="发消息"], input[placeholder*="发消息"]');
+  }
+
+  function isIgnoredApiUrl(url) {
+    const u = String(url || '');
+    // 排除首页推荐流、个人主页、点赞收藏、活动页等非群聊接口
+    return /\/(homefeed|user_posted|user\/collect|user\/like|feed\/recommend|search\/notes|activity)/i.test(u);
+  }
+
+  function inspectText(text, apiUrl = '') {
+    if (!isChatContext() || isIgnoredApiUrl(apiUrl)) return;
     if (!text || text.length < 24 || (!text.includes('note_id') && !text.includes('noteId') && !text.includes('xsec_token') && !text.includes('explore/'))) return;
     try {
       const data = JSON.parse(text);
@@ -101,6 +113,7 @@
 
   // 扫描右侧聊天窗口已渲染的 Vue 3 组件实例，直接提取群聊卡片的 note_id / xsec_token / cover
   function scanVueCards() {
+    if (!isChatContext()) return;
     const found = [];
     const visitedComp = new WeakSet();
     const minX = window.innerWidth * 0.25;
@@ -139,20 +152,26 @@
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (...args) {
+      const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
       const resp = await origFetch.apply(this, args);
       try {
         const ct = resp.headers?.get('content-type') || '';
-        if (ct.includes('json')) resp.clone().text().then(inspectText).catch(() => {});
+        if (ct.includes('json')) resp.clone().text().then(t => inspectText(t, reqUrl)).catch(() => {});
       } catch {}
       return resp;
     };
   }
 
   // 2. XHR 旁路
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__lsUrl = url;
+    return origOpen.call(this, method, url, ...rest);
+  };
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
     this.addEventListener('load', () => {
-      try { if (this.responseType === '' || this.responseType === 'text') inspectText(this.responseText); } catch {}
+      try { if (this.responseType === '' || this.responseType === 'text') inspectText(this.responseText, this.__lsUrl); } catch {}
     });
     return origSend.apply(this, args);
   };

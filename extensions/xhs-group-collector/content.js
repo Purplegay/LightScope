@@ -8,6 +8,31 @@
   let autoWatch = false;
   let connected = false;
   let autoTimer = null;
+  let lastGroup = '';
+
+  function isChatPage() {
+    if (/\/(notification|message|chat|im)\b/i.test(location.pathname)) return true;
+    return !!document.querySelector('textarea[placeholder*="发消息"], [contenteditable][placeholder*="发消息"], input[placeholder*="发消息"]');
+  }
+
+  function syncGroupIsolation() {
+    if (!isChatPage()) return false;
+    const cur = detectGroupName();
+    if (cur && cur !== lastGroup) {
+      lastGroup = cur;
+      discovered.clear();
+      // 切换群聊时：如果自动提取开着，先跳过新切进来的历史消息，仅收之后新发
+      if (autoWatch) {
+        setTimeout(() => {
+          scanDom(true);
+          for (const k of discovered.keys()) sentKeys.add(k);
+          updatePanel();
+        }, 350);
+      }
+      return true;
+    }
+    return false;
+  }
 
   function noteKey(url, cover = '') {
     const m = String(url || '').match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
@@ -68,28 +93,32 @@
     return '小红书群聊';
   }
 
-  function scanDom() {
+  function scanDom(skipIsolation = false) {
+    if (!isChatPage()) { updatePanel(); return 0; }
+    if (!skipIsolation) syncGroupIsolation();
     let added = 0;
     // 通知 MAIN world 扫描当前群聊卡片的 Vue3 组件数据
     window.postMessage({ source: 'lightscope-xhs-scan' }, '*');
 
-    // 1. 扫描所有带笔记链接的 <a>
+    // 仅扫描右侧聊天区（避开左侧导航、会话列表、首页推荐）
+    const minX = window.innerWidth * 0.28;
     document.querySelectorAll('a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="xhslink.com"]').forEach(a => {
+      const rect = a.getBoundingClientRect();
+      if (rect.left < minX || rect.width < 10) return;
       const href = a.href || a.getAttribute('href') || '';
       if (!href) return;
       const full = href.startsWith('http') ? href : new URL(href, location.origin).href;
       const img = a.querySelector('img[src*="xhscdn.com"]');
       const title = (a.innerText || a.getAttribute('title') || '').trim().split('\n')[0].slice(0, 80);
+      if (title.includes('仅自己可见')) return;
       if (recordNote({ url: full, title, author: '', cover: img?.src || '' })) added++;
     });
 
-    // 2. 扫描右侧聊天区的笔记卡片 DOM（大图 + 标题 + 作者），作为无 <a> 标签时的兜底
-    const minX = window.innerWidth * 0.28;
+    // 扫描右侧聊天区的笔记卡片 DOM（大图 + 标题 + 作者），作为无 <a> 标签时的兜底
     document.querySelectorAll('img[src*="xhscdn.com"]').forEach(img => {
       if (!img.src || /avatar|picasso-static\/fe-platform/i.test(img.src)) return;
       const rect = img.getBoundingClientRect();
       if (rect.left < minX || rect.width < 110 || rect.height < 110) return;
-      // 向上找卡片容器（宽度 <= 360px 且包含文字标题）
       let card = img.parentElement;
       for (let i = 0; i < 5 && card; i++) {
         const cr = card.getBoundingClientRect();
@@ -100,8 +129,7 @@
       const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
       const title = (lines[0] || '').slice(0, 80);
       const author = (lines[1] || '').slice(0, 40);
-      if (!title) return;
-      // 如果已有同封面的精确 note_id 条目则仅补全标题/作者，不重复新增
+      if (!title || title.includes('仅自己可见')) return;
       for (const v of discovered.values()) {
         if (v.cover && v.cover.split('?')[0] === img.src.split('?')[0]) {
           if (!v.title) v.title = title;
@@ -112,27 +140,15 @@
       if (recordNote({ url: img.src, title, author, cover: img.src })) added++;
     });
 
-    // 3. 扫描聊天文本里直接粘贴的链接
-    const text = document.body?.innerText || '';
-    const matches = text.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>，。！？）\]]*|xhslink\.com\/[^\s"'<>，。！？）\]]+)/gi) || [];
-    for (const u of matches) {
-      if (recordNote({ url: u, title: '', author: '', cover: '' })) added++;
-    }
-
-    // 4. 当前若正好打开某篇笔记详情页，也纳入候选
-    if (/\/(explore|discovery\/item)\/[a-f0-9]{24}/i.test(location.href)) {
-      const title = (document.querySelector('#detail-title, .title')?.textContent || document.title || '').replace(/\s*-\s*小红书$/, '').trim();
-      const author = (document.querySelector('.author-wrapper .username, .username')?.textContent || '').trim();
-      if (recordNote({ url: location.href, title, author, cover: '' })) added++;
-    }
     return added;
   }
 
   window.addEventListener('message', e => {
     if (e.source !== window || e.data?.source !== 'lightscope-xhs-hook') return;
+    if (!isChatPage()) return;
     let changed = false;
     for (const n of e.data.notes || []) {
-      // 如果此前已用封面图兜底收录，升级为正式 note_id + xsec_token 链接
+      if ((n.title || '').includes('仅自己可见')) continue;
       if (n.cover) {
         const ck = 'cover:' + n.cover.split('?')[0];
         if (discovered.has(ck)) {
@@ -245,6 +261,9 @@
     if (text) setNote(text);
   }
   function updatePanel() {
+    const inChat = isChatPage();
+    box.style.display = inChat ? 'block' : 'none';
+    if (!inChat) return;
     if (dotEl) {
       dotEl.textContent = connected ? '● 已连本机' : '○ 未连 LightScope';
       dotEl.style.color = connected ? '#5ad497' : '#ff9a76';
@@ -260,9 +279,16 @@
   box.querySelector('#ls-auto').onclick = () => {
     autoWatch = !autoWatch;
     chrome.storage?.local?.set({ lsAutoWatch: autoWatch });
+    if (autoWatch) {
+      // 开启自动提取时，将当前已加载的历史记录标记为基线，绝不自动推送历史，只收此后新发
+      scanDom(true);
+      for (const k of discovered.keys()) sentKeys.add(k);
+      setProgress(0, 0);
+      setNote(`已开启自动提取（已忽略当前 ${discovered.size} 条历史，仅提取此后新发笔记）`);
+    } else {
+      setNote('已暂停自动提取');
+    }
     updatePanel();
-    if (autoWatch) { setNote('已开启自动监听：新分享笔记将自动静默收藏'); pushNotes(true); }
-    else setNote('已暂停自动监听');
   };
   box.querySelector('#ls-ck').onclick = async () => {
     setNote('正在同步完整小红书 Cookie 到本机…');
@@ -272,7 +298,15 @@
   };
 
   chrome.storage?.local?.get(['lsAutoWatch'], v => {
-    if (v?.lsAutoWatch) { autoWatch = true; updatePanel(); }
+    if (v?.lsAutoWatch) {
+      autoWatch = true;
+      // 刷新页面恢复自动提取时，先忽略当前已加载的历史，只收新消息
+      setTimeout(() => {
+        scanDom(true);
+        for (const k of discovered.keys()) sentKeys.add(k);
+        updatePanel();
+      }, 600);
+    }
   });
 
   const mo = new MutationObserver(() => {
