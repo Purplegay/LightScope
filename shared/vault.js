@@ -935,6 +935,8 @@ const inspirationVault = (() => {
             <button type="button" data-vact="lnkParseAll" ${pendingLinksCount ? '' : 'disabled'}>全部解析 (${pendingLinksCount})</button>
             <button type="button" data-vact="lnkClearDone">清空已收录</button>
             <button type="button" data-vact="lnkClearFailed" ${failedLinksCount ? '' : 'disabled'}>清空失败 (${failedLinksCount})</button>
+            <button type="button" class="danger" data-vact="lnkDelSel" ${state.selectedLinks.size ? '' : 'disabled'}>删除已选 (${state.selectedLinks.size})</button>
+            <button type="button" class="danger" data-vact="lnkClearAll" ${totalLinksCount ? '' : 'disabled'}>清空全部</button>
             <button type="button" data-vact="toggleAuto">收起</button>
           </div>
         </div>
@@ -1082,6 +1084,15 @@ const inspirationVault = (() => {
       else if (act === 'lnkClearFailed') {
         const ids = state.links.filter(x => x.status === 'failed').map(x => x.id);
         if (ids.length) removeLinks({ ids, clearFailed: true });
+      }
+      else if (act === 'lnkDelSel') {
+        const ids = [...state.selectedLinks];
+        if (ids.length) removeLinks({ ids });
+      }
+      else if (act === 'lnkClearAll') {
+        if (state.links.length && confirm(`确定清空列表中全部 ${state.links.length} 条链接？（不影响已收藏进画廊的图片）`)) {
+          removeLinks({ clearAll: true });
+        }
       }
       else if (act === 'qRetry') queueAction('retry-failed');
       else if (act === 'qClear') queueAction('clear-logs');
