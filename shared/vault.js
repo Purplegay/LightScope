@@ -97,7 +97,11 @@ const inspirationVault = (() => {
         const sat = mx > 0 ? delta / mx : 0;
         satSum += sat;
         if (sat > 0.45 && mx > 65) vividCnt++;
-        if (sat > 0.62 && mx > 110 && (b > r * 1.15 || (r > 150 && b > 120 && g < 110))) neonPx++;
+        // 区分人造霓虹/彩光（品红/紫/青绿或暗调高饱和蓝）与自然晴朗蓝天（高亮度纯蓝）
+        const isMagentaNeon = r > 150 && b > 120 && g < 110;
+        const isCyanNeon = g > 140 && b > 150 && r < 70;
+        const isDarkBlueNeon = b > r * 1.35 && l < 120;
+        if (sat > 0.62 && mx > 110 && (isMagentaNeon || isCyanNeon || isDarkBlueNeon)) neonPx++;
 
         if (sat > 0.16 && mx > 35) {
           let hue = 0;
@@ -128,7 +132,7 @@ const inspirationVault = (() => {
 
     // 1. 光比分析归类
     let lightCat = '柔和漫射 · 中低光比';
-    if (neonPct > 0.085) lightCat = '彩光霓虹 · 洗墙';
+    if (neonPct > 0.085 && avgL < 145) lightCat = '彩光霓虹 · 洗墙';
     else if (avgL > 165 && shadowPct < 0.10) lightCat = '高调明亮 · 白棚';
     else if (avgL < 86 && shadowPct > 0.44) lightCat = '低调暗调 · 情绪';
     else if (ratioVal >= 5.2 && (p90 - p10) > 155) lightCat = '戏剧硬光 · 高光比';
@@ -1507,6 +1511,7 @@ const inspirationVault = (() => {
                 <button type="button" data-vact="toRef" data-val="${esc(cur.id)}">设为仿色参考 B</button>
                 <button type="button" data-vact="splitItem" data-val="${esc(cur.id)}">拆图/去边</button>
                 <button type="button" data-vact="star" data-val="${esc(cur.id)}">${cur.starred ? '★ 已星标' : '☆ 星标'}</button>
+                <button type="button" class="danger" data-vact="lbDelete" data-val="${esc(cur.id)}">删除</button>
                 ${cur.sourceUrl ? `<a class="v-lb-link" href="${esc(cur.sourceUrl)}" target="_blank" rel="noopener">打开原帖 ↗</a>` : ''}
               </div>
             </div>
@@ -1712,6 +1717,13 @@ const inspirationVault = (() => {
       else if (act === 'qStop') queueAction('stop');
       else if (act === 'qClear') queueAction('clear-logs');
       else if (act === 'openLightbox' && val) { state.lightboxId = val; render(); }
+      else if (act === 'lbDelete' && val) {
+        const curList = filteredItems();
+        const idx = curList.findIndex(x => x.id === val);
+        const nextItem = curList[idx + 1] || curList[idx - 1] || null;
+        state.lightboxId = nextItem ? nextItem.id : null;
+        deleteTarget({ id: val });
+      }
       else if (act === 'closeLightbox') {
         if (!btn.classList.contains('v-lightbox') || e.target === btn) {
           state.lightboxId = null;
