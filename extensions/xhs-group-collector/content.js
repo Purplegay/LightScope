@@ -9,6 +9,8 @@
   let connected = false;
   let autoTimer = null;
   let lastGroup = '';
+  let lastChatPath = location.pathname;
+  let pingTimer = null;
 
   function isChatPage() {
     if (/\/(notification|message|chat|im)\b/i.test(location.pathname)) return true;
@@ -173,7 +175,24 @@
   });
 
   function sendMsg(payload) {
-    return new Promise(resolve => chrome.runtime.sendMessage(payload, r => resolve(r || { ok: false, error: '扩展通信失败' })));
+    if (!chrome?.runtime?.id) {
+      if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+      return Promise.resolve({ ok: false, error: '扩展已更新，请按 F5 刷新当前小红书页面' });
+    }
+    return new Promise(resolve => {
+      try {
+        chrome.runtime.sendMessage(payload, r => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message || '扩展通信中断，请刷新页面' });
+          } else {
+            resolve(r || { ok: false, error: '扩展通信失败' });
+          }
+        });
+      } catch (e) {
+        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+        resolve({ ok: false, error: '扩展已更新，请按 F5 刷新当前小红书页面' });
+      }
+    });
   }
 
   async function checkPing() {
@@ -327,5 +346,13 @@
 
   scanDom();
   checkPing();
-  setInterval(checkPing, 12000);
+  pingTimer = setInterval(() => {
+    if (location.pathname !== lastChatPath) {
+      lastChatPath = location.pathname;
+      lastGroup = detectGroupName();
+      discovered.clear();
+      updatePanel();
+    }
+    checkPing();
+  }, 4000);
 })();

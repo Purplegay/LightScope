@@ -19,7 +19,17 @@
   }
 
   function sendMsg(payload) {
-    return new Promise(resolve => chrome.runtime.sendMessage(payload, r => resolve(r || { ok: false, error: '扩展通信失败' })));
+    if (!chrome?.runtime?.id) return Promise.resolve({ ok: false, error: '扩展已更新，请刷新当前 B站 页面' });
+    return new Promise(resolve => {
+      try {
+        chrome.runtime.sendMessage(payload, r => {
+          if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
+          else resolve(r || { ok: false, error: '扩展通信失败' });
+        });
+      } catch {
+        resolve({ ok: false, error: '扩展已更新，请刷新当前 B站 页面' });
+      }
+    });
   }
 
   const box = document.createElement('div');
