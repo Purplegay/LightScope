@@ -119,6 +119,88 @@ const gridSplitter=(()=>{
    return [lo,hi];
  }
 
+ // 递归 XY-Cut 智能检测不规则白缝/黑缝拼图（如：上3 + 左下1大 + 右下2小，杂志风自由拼贴）
+ function detectIrregular(img){
+   if(!img||img.width<160||img.height<160)return null;
+   const {width:w,height:h,data:d}=img;
+   const isSeamPixel=(j)=>{
+     const r=d[j],g=d[j+1],b=d[j+2];
+     const hi=r>g?(r>b?r:b):(g>b?g:b),lo=r<g?(r<b?r:b):(g<b?g:b);
+     if(hi-lo>22)return 0;
+     if(lo>=232)return 1; // white seam
+     if(hi<=24)return 2;  // black seam
+     return 0;
+   };
+   function findSeamRuns(l,t,r,b,horizontal){
+     const len=horizontal?(b-t):(r-l),span=horizontal?(r-l):(b-t);
+     if(len<90||span<60)return [];
+     const step=Math.max(1,Math.floor(span/140));
+     const margin=Math.max(18,Math.floor(len*.14));
+     const runs=[];
+     let inRun=false,start=0,kind=0;
+     for(let i=margin;i<len-margin;i++){
+       let wCnt=0,bCnt=0,n=0;
+       for(let s=0;s<span;s+=step){
+         const x=horizontal?(l+s):(l+i),y=horizontal?(t+i):(t+s);
+         const k=isSeamPixel((y*w+x)*4);
+         if(k===1)wCnt++;else if(k===2)bCnt++;
+         n++;
+       }
+       const curKind=wCnt/n>=.94?1:(bCnt/n>=.94?2:0);
+       if(curKind&&(!inRun||curKind===kind)){
+         if(!inRun){inRun=true;start=i;kind=curKind}
+       }else{
+         if(inRun){
+           const end=i-1;
+           if(end-start+1>=2&&end-start+1<=Math.max(24,len*.08))runs.push([start,end]);
+           inRun=false;
+         }
+         if(curKind){inRun=true;start=i;kind=curKind}
+       }
+     }
+     if(inRun){
+       const end=len-margin-1;
+       if(end-start+1>=2&&end-start+1<=Math.max(24,len*.08))runs.push([start,end]);
+     }
+     return runs;
+   }
+   function splitBox(l,t,r,b,depth){
+     if(depth>=4||(r-l)<90||(b-t)<90)return [[l,t,r,b]];
+     const hRuns=findSeamRuns(l,t,r,b,true);
+     const vRuns=findSeamRuns(l,t,r,b,false);
+     if(!hRuns.length&&!vRuns.length)return [[l,t,r,b]];
+     // 优先沿切缝数量更多或更长的轴先切一刀，再递归切子块
+     const useH=hRuns.length>0&&(!vRuns.length||hRuns.length>=vRuns.length);
+     const runs=useH?hRuns:vRuns;
+     const origin=useH?t:l,limit=useH?b:r;
+     const segs=[];
+     let cur=origin;
+     for(const [rs,re] of runs){
+       const cutStart=origin+rs,cutEnd=origin+re+1;
+       if(cutStart-cur>=50)segs.push([cur,cutStart]);
+       cur=cutEnd;
+     }
+     if(limit-cur>=50)segs.push([cur,limit]);
+     if(segs.length<=1)return [[l,t,r,b]];
+     const out=[];
+     for(const [a,z] of segs){
+       const sub=useH?splitBox(l,a,r,z,depth+1):splitBox(a,t,z,b,depth+1);
+       out.push(...sub);
+     }
+     return out;
+   }
+   const rawRects=splitBox(0,0,w,h,0);
+   if(rawRects.length<2||rawRects.length>16)return null;
+   // 轻度内收 1px 消除缝隙边缘毛边
+   const rects=rawRects.map(([l,t,r,b])=>[
+     l>0&&r-l>24?l+1:l,
+     t>0&&b-t>24?t+1:t,
+     r<w&&r-l>24?r-1:r,
+     b<h&&b-t>24?b-1:b
+   ]);
+   return {irregular:true,count:rects.length,label:`智能不规则 ${rects.length} 图拼贴`,rects};
+ }
+
  function detect(img){
    if(!img||img.width<160||img.height<160)return null;
    const p=axisProfiles(img);
@@ -138,7 +220,8 @@ const gridSplitter=(()=>{
        best={cols,rows,label,score:totalScore,xCuts:ax.cuts,yCuts:ay.cuts,xGaps:ax.gaps,yGaps:ay.gaps,outer:[x0,y0,x1,y1]};
      }
    }
-   return best;
+   if(best)return best;
+   return detectIrregular(img);
  }
 
  function buildRects(img,cols,rows,detected){
@@ -266,9 +349,10 @@ const gridSplitter=(()=>{
    const b=$('gridSplit');
    if(b){
      if(lastDet){
-       b.textContent='切分 '+lastDet.cols+'×'+lastDet.rows;
+       const tag=lastDet.irregular?(lastDet.count+'图'):(lastDet.cols+'×'+lastDet.rows);
+       b.textContent='切分 '+tag;
        b.classList.add('main');
-       b.title='自动检测到 '+lastDet.label+'，点击一键切分为 '+(lastDet.cols*lastDet.rows)+' 张单图';
+       b.title='自动检测到 '+lastDet.label+'，点击一键切分为 '+(lastDet.irregular?lastDet.count:lastDet.cols*lastDet.rows)+' 张单图';
      }else{
        b.textContent='切分拼图';
        b.classList.remove('main');
@@ -319,7 +403,8 @@ const gridSplitter=(()=>{
  function openDialog(){
    if(!photo?.image)return;
    const det=inspect(photo.image);
-   let cols=det?det.cols:3,rows=det?det.rows:3;
+   let cols=det&&!det.irregular?det.cols:3,rows=det&&!det.irregular?det.rows:3;
+   let useIrregular=!!(det?.irregular);
    if(!dlg){
      dlg=document.createElement('dialog');
      dlg.id='gridSplitDialog';
@@ -327,23 +412,25 @@ const gridSplitter=(()=>{
      document.body.appendChild(dlg);
    }
    function render(){
-     const rects=buildRects(photo.image,cols,rows,det);
+     const rects=useIrregular&&det?.rects?det.rects:buildRects(photo.image,cols,rows,det);
+     const total=rects.length;
      dlg.innerHTML=`
        <form method="dialog" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
          <h2 style="margin:0;font-size:15px">拼图自动识别与切分${det?' · 已检测到 '+det.label:' · 手动选择网格'}</h2>
          <button aria-label="关闭">×</button>
        </form>
        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
-         ${PRESETS.map(([c,r,lbl])=>`<button type="button" data-gs="${c}x${r}" class="${c===cols&&r===rows?'main':''}">${lbl}</button>`).join('')}
+         ${det?.irregular?`<button type="button" data-gs="auto" class="${useIrregular?'main':''}">智能不规则 (${det.count}图)</button>`:''}
+         ${PRESETS.map(([c,r,lbl])=>`<button type="button" data-gs="${c}x${r}" class="${!useIrregular&&c===cols&&r===rows?'main':''}">${lbl}</button>`).join('')}
        </div>
        <div style="text-align:center;background:#0a0f18;border-radius:10px;padding:8px;overflow:hidden">
          <canvas id="gsPreview" style="max-width:100%;max-height:54vh;border-radius:6px"></canvas>
        </div>
        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;gap:10px">
-         <small style="color:var(--muted)">将切分为 ${cols*rows} 张独立单图加入底部组照，可逐张做布光拆解或仿色。</small>
+         <small style="color:var(--muted)">将切分为 ${total} 张独立单图加入底部组照（保留原图），可逐张做布光拆解或仿色。</small>
          <div style="display:flex;gap:8px">
            <button type="button" data-gs-act="cancel">取消</button>
-           <button type="button" class="main" data-gs-act="apply">一键切分为 ${cols*rows} 张单图</button>
+           <button type="button" class="main" data-gs-act="apply">一键切分为 ${total} 张单图</button>
          </div>
        </div>
      `;
@@ -363,25 +450,25 @@ const gridSplitter=(()=>{
    dlg.onclick=e=>{
      const btn=e.target.closest('[data-gs]');
      if(btn){
+       if(btn.dataset.gs==='auto'){useIrregular=true;render();return}
+       useIrregular=false;
        const [c,r]=btn.dataset.gs.split('x').map(Number);
        cols=c;rows=r;render();return;
      }
      const act=e.target.closest('[data-gs-act]')?.dataset.gsAct;
      if(act==='cancel'){dlg.close();return}
      if(act==='apply'){
-       const rects=buildRects(photo.image,cols,rows,det);
+       const rects=useIrregular&&det?.rects?det.rects:buildRects(photo.image,cols,rows,det);
        const slices=sliceImage(photo.image,rects);
        const baseName=(photos[active]?.name||'拼图').replace(/\.[^.]+$/,'');
        const newEntries=slices.map((im,idx)=>entry(`${baseName} #${idx+1}`,im));
        const keep=photos.filter(f=>!f.demo);
-       // Replace current collage or append while keeping within 12-photo tray limit
-       const others=keep.filter((_,idx)=>photos[active]?.demo?true:keep[idx]!==photos[active]);
        const room=Math.max(0,12-newEntries.length);
-       photos=others.slice(0,room).concat(newEntries);
+       photos=keep.slice(0,room).concat(newEntries);
        const startIdx=photos.length-newEntries.length;
        dlg.close();
        loadStudy(startIdx,{lighting:page===6});
-       toast(`已切分为 ${newEntries.length} 张单图（${cols}×${rows}），可在底部切换逐张分析`);
+       toast(`已切分为 ${newEntries.length} 张单图，可在底部切换逐张分析`);
      }
    };
    render();

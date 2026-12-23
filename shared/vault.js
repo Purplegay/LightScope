@@ -863,7 +863,7 @@ const inspirationVault = (() => {
     }
 
     const outputs = det
-      ? gridSplitter.sliceImage(trimmed, gridSplitter.buildRects(trimmed, det.cols, det.rows, det.xCuts ? det : null))
+      ? gridSplitter.sliceImage(trimmed, det.irregular ? det.rects : gridSplitter.buildRects(trimmed, det.cols, det.rows, det.xCuts ? det : null))
       : [trimmed];
 
     const baseTitle = (item.title || '灵感素材').replace(/\s*\(\d+\/\d+\)\s*$/, '');
@@ -873,30 +873,33 @@ const inspirationVault = (() => {
       analysis: classifyImageData(im)
     }));
 
+    const splitTag = det ? (det.irregular ? `智能${det.count}图拆分` : `${det.cols}×${det.rows}拆分`) : '';
     const r = await fetch(apiBase() + 'ingest-local', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        title: det ? `${baseTitle} (${det.cols}×${det.rows}拆分)` : baseTitle,
+        title: det ? `${baseTitle} (${splitTag})` : baseTitle,
         author: item.author || '未知作者',
         platform: item.platform || 'local',
         sourceUrl: item.sourceUrl || '',
         collection: item.collection || '',
-        groupId: det ? '' : item.groupId,
+        // 拆图时归入原图同一组，保留原拼图不丢失
+        groupId: item.groupId || '',
         files
       })
     });
     const res = await r.json();
     if (!r.ok || !res.ok) throw Error(res.error || '保存拆分结果失败');
 
-    if (replaceOriginal) {
+    // 仅在纯去边（未拆成多张）且显式要求替换时才删原图；拆成多张默认保留原拼图！
+    if (replaceOriginal && !det) {
       await fetch(apiBase() + 'delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: item.id })
       });
     }
-    return { changed: true, added: res.added || files.length, label: det ? `${det.cols}×${det.rows} 拆成 ${files.length} 张` : '自动去边' };
+    return { changed: true, added: res.added || files.length, label: det ? `${splitTag}（共 ${files.length} 张，已保留原拼图）` : '自动去边' };
   }
 
   async function splitVaultItem(id) {
@@ -926,7 +929,7 @@ const inspirationVault = (() => {
   async function batchSplitAndTrim() {
     const list = filteredItems();
     if (!list.length) { toast('当前筛选范围没有可整理的素材'); return; }
-    if (!confirm(`将扫描当前筛选的 ${list.length} 张收藏图：\n• 自动裁掉四周白边/黑边\n• 自动将九宫格/四宫格拆成多份独立单图并替换原拼图\n确定开始？`)) return;
+    if (!confirm(`将扫描当前筛选的 ${list.length} 张收藏图：\n• 自动裁掉四周白边/黑边\n• 自动智能拆分九宫格/四宫格/不规则白缝拼图（保留原拼图不删除）\n确定开始？`)) return;
     state.busy = true;
     let processed = 0, splitCnt = 0, trimCnt = 0, newTotal = 0;
     try {
