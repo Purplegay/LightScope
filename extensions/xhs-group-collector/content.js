@@ -18,21 +18,27 @@
   function syncGroupIsolation() {
     if (!isChatPage()) return false;
     const cur = detectGroupName();
-    if (cur && cur !== lastGroup) {
-      lastGroup = cur;
-      discovered.clear();
-      // 切换群聊时：如果自动提取开着，先跳过新切进来的历史消息，仅收之后新发
-      if (autoWatch) {
-        setTimeout(() => {
-          scanDom(true);
-          for (const k of discovered.keys()) sentKeys.add(k);
-          updatePanel();
-        }, 350);
-      }
-      return true;
-    }
+    if (cur && !lastGroup) lastGroup = cur;
     return false;
   }
+
+  // 仅当用户在左侧会话列表实际点击切换会话时，才重置当前群缓存（向上翻历史绝不清空）
+  document.addEventListener('click', e => {
+    if (!isChatPage()) return;
+    if (e.clientX > window.innerWidth * 0.30 || e.clientX < 60) return;
+    setTimeout(() => {
+      const cur = detectGroupName();
+      if (cur && cur !== lastGroup) {
+        lastGroup = cur;
+        discovered.clear();
+        if (autoWatch) {
+          scanDom(true);
+          for (const k of discovered.keys()) sentKeys.add(k);
+        }
+        updatePanel();
+      }
+    }, 350);
+  }, true);
 
   function noteKey(url, cover = '') {
     const m = String(url || '').match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
@@ -68,20 +74,21 @@
     return isNew;
   }
 
-  // 按右侧聊天窗口顶部的几何位置精准识别当前群聊名（如“学习群”），避开左侧会话列表
+  // 精准识别当前群聊名（如“学习群”），绝不被滚动上来的日期/消息人名干扰
   function detectGroupName() {
-    const minX = window.innerWidth * 0.26;
-    const badNames = new Set(['消息', '小红书', '通知', '首页', '发现', '发布', '我', '直播', 'RED', '点点']);
-    // 1. 优先在右侧聊天窗口顶部栏（y <= 110px）寻找最靠左的短标题文本
+    const minX = window.innerWidth * 0.26, maxX = window.innerWidth * 0.62;
+    const badNames = new Set(['消息', '小红书', '通知', '首页', '发现', '发布', '我', '直播', 'RED', '点点', '刚刚', '昨天']);
+    const isDateLike = s => /^\d{1,2}[:：]\d{2}$|^\d{1,2}月\d{1,2}日|^星期[一二三四五六日天]|^周[一二三四五六日天]|^昨天|^前天/.test(s);
+    // 1. 优先查右侧固定顶部栏（y <= 78px）内的群名
     const candidates = [];
     const els = document.querySelectorAll('header, [class*="header"], [class*="title"], [class*="name"], span, div, h1, h2, h3');
     for (const el of els) {
       if (el.children.length > 2) continue;
       const rect = el.getBoundingClientRect();
-      if (rect.left < minX || rect.top < 0 || rect.top > 110 || rect.height < 14 || rect.height > 56 || rect.width < 16) continue;
+      if (rect.left < minX || rect.left > maxX || rect.top < 4 || rect.top > 78 || rect.height < 14 || rect.height > 48 || rect.width < 16) continue;
       if (el.closest('#ls-xhs-collector')) continue;
       const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
-      if (!t || t.length > 32 || badNames.has(t) || /^\d{1,2}:\d{2}$/.test(t)) continue;
+      if (!t || t.length > 28 || badNames.has(t) || isDateLike(t)) continue;
       candidates.push({ t, x: rect.left, y: rect.top, fs: parseFloat(getComputedStyle(el).fontSize) || 14 });
     }
     if (candidates.length) {
@@ -91,8 +98,8 @@
     // 2. 兜底：左侧会话列表中当前高亮/选中的会话名
     const active = document.querySelector('[class*="active"] [class*="name"], [class*="selected"] [class*="name"]');
     const at = (active?.textContent || '').trim().split('\n')[0].trim();
-    if (at && at.length <= 32 && !badNames.has(at)) return at;
-    return '小红书群聊';
+    if (at && at.length <= 28 && !badNames.has(at) && !isDateLike(at)) return at;
+    return lastGroup || '小红书群聊';
   }
 
   function scanDom(skipIsolation = false) {
