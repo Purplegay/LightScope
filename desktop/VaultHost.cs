@@ -869,7 +869,14 @@ sealed partial class VaultHost : IDisposable {
 
             var m = Regex.Match(html, @"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>", RegexOptions.Singleline);
             if (m.Success) {
-                string json = m.Groups[1].Value.Replace(":undefined", ":null");
+                string rawState = m.Groups[1].Value;
+                // 小红书 __INITIAL_STATE__ 包含非标准 JSON 的 JS 构造器（new Map([])、new Set([])、undefined 等）
+                string json = Regex.Replace(rawState, @"\bnew\s+Map\s*\(\s*\[\s*\]\s*\)", "{}");
+                json = Regex.Replace(json, @"\bnew\s+Set\s*\(\s*\[\s*\]\s*\)", "[]");
+                json = Regex.Replace(json, @":\s*undefined\b", ":null");
+                json = Regex.Replace(json, @",\s*undefined\b", ",null");
+                json = Regex.Replace(json, @"\[\s*undefined\b", "[null");
+                json = Regex.Replace(json, @":\s*(?:NaN|Infinity|-Infinity)\b", ":null");
                 try {
                     var state = JsonNode.Parse(json)?.AsObject();
                     var map = state?["note"]?["noteDetailMap"]?.AsObject();
@@ -919,7 +926,13 @@ sealed partial class VaultHost : IDisposable {
                             }
                         }
                     }
-                } catch { }
+                } catch {
+                    // 双保险：若小红书未来新增其他非 JSON 构造器，直接从原始 state 中正则提取全部高清 urlDefault
+                    foreach (Match um in Regex.Matches(rawState, @"""urlDefault""\s*:\s*""(https?:\\?/\\?/[^""]+xhscdn\.com[^""]+)""", RegexOptions.IgnoreCase)) {
+                        string u = um.Groups[1].Value.Replace("\\u002F", "/").Replace("\\/", "/");
+                        if (!IsJunkMediaUrl(u)) imgs.Add(u);
+                    }
+                }
             }
 
             // 补充解析小红书 SSR HTML 中的多条 og:image（仅收 xhscdn 内容图，排除站点 Logo）
