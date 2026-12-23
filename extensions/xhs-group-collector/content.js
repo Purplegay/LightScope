@@ -35,7 +35,10 @@
         discovered.clear();
         if (autoWatch) {
           scanDom(true);
-          for (const k of discovered.keys()) sentKeys.add(k);
+          setTimeout(() => {
+            for (const k of discovered.keys()) sentKeys.add(k);
+            updatePanel();
+          }, 260);
         }
         updatePanel();
       }
@@ -203,7 +206,7 @@
 
   async function pushNotes(onlyUnsent = false) {
     scanDom();
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise(r => setTimeout(r, 240));
     const list = [];
     for (const [k, item] of discovered.entries()) {
       if (onlyUnsent && sentKeys.has(k)) continue;
@@ -309,9 +312,12 @@
     if (autoWatch) {
       // 开启自动提取时，将当前已加载的历史记录标记为基线，绝不自动推送历史，只收此后新发
       scanDom(true);
-      for (const k of discovered.keys()) sentKeys.add(k);
       setProgress(0, 0);
-      setNote(`已开启自动提取（已忽略当前 ${discovered.size} 条历史，仅提取此后新发笔记）`);
+      setTimeout(() => {
+        for (const k of discovered.keys()) sentKeys.add(k);
+        setNote(`已开启自动提取（已忽略当前 ${discovered.size} 条历史，仅提取此后新发笔记）`);
+        updatePanel();
+      }, 260);
     } else {
       setNote('已暂停自动提取');
     }
@@ -336,11 +342,15 @@
     }
   });
 
+  let moTimer = null;
   const mo = new MutationObserver(() => {
-    if (scanDom() > 0) {
-      updatePanel();
-      if (autoWatch) scheduleAutoPush();
-    }
+    clearTimeout(moTimer);
+    moTimer = setTimeout(() => {
+      if (scanDom() > 0) {
+        updatePanel();
+        if (autoWatch) scheduleAutoPush();
+      }
+    }, 250);
   });
   mo.observe(document.body, { childList: true, subtree: true });
 

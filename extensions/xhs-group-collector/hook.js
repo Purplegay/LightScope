@@ -21,10 +21,19 @@
 
   function extractNoteUrlFromString(str) {
     if (typeof str !== 'string' || str.length < 16) return null;
-    // 1. 完整网页链接
-    const web = str.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>\\]*|xhslink\.com\/[^\s"'<>\\]+)/i);
-    if (web) return web[0].replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
-    // 2. 小红书 App/IM 卡片内部协议 xhsdiscover://item/<24hex>?xsec_token=...
+    // 1. 完整网页链接或协议相对链接
+    const web = str.match(/(?:https?:)?\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>\\]*|xhslink\.com\/[^\s"'<>\\]+)/i);
+    if (web) {
+      let u = web[0].replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+      if (u.startsWith('//')) u = 'https:' + u;
+      return u;
+    }
+    // 2. 相对路径 /explore/<24hex>?xsec_token=... 或 /discovery/item/<24hex>
+    const rel = str.match(/(?:^|[\s"'=(])(\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>\\]*)/i);
+    if (rel) {
+      return 'https://www.xiaohongshu.com' + rel[1].replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+    }
+    // 3. 小红书 App/IM 卡片内部协议 xhsdiscover://item/<24hex>?xsec_token=...
     const disc = str.match(/xhsdiscover:\/\/(?:item|note)\/([a-f0-9]{24})([^\s"'<>\\]*)/i);
     if (disc) {
       const qs = (disc[2] || '').replace(/\\u0026/gi, '&');
@@ -131,14 +140,66 @@
 
   let silentCapture = false;
   let capturedForCard = null;
+  let silentUntil = 0;
+  const cardCache = new WeakMap(); // cardEl -> { url, title, author, cover }
 
-  // 针对小红书群聊卡片 (.xhs-im-bubble-card-note)：在静默拦截 window.open / a.click 的瞬间同步触发卡片点击，
-  // 零网络请求、不弹出任何新标签页，100% 拿到小红书官方拼出的带完整 xsec_token 真实跳转网址！
+  function findChatNoteCards() {
+    const set = new Set();
+    document.querySelectorAll('.xhs-im-bubble-card-note, [class*="bubble-card-note"], [class*="card-note"]').forEach(el => {
+      if (el.querySelector('img[src*="xhscdn.com"]')) set.add(el);
+    });
+    // 兜底：若小红书更换类名，按右侧聊天区含封面图+标题的卡片结构定位
+    const minX = window.innerWidth * 0.28;
+    document.querySelectorAll('img[src*="xhscdn.com"]').forEach(img => {
+      if (!img.src || /avatar|picasso-static\/fe-platform/i.test(img.src)) return;
+      const rect = img.getBoundingClientRect();
+      if (rect.left < minX || rect.width < 110 || rect.height < 110 || rect.width > 420) return;
+      let card = img.closest('.xhs-im-bubble-card-note, [class*="bubble-card-note"], [class*="card-note"], [class*="note-card"]');
+      if (!card) {
+        let cur = img.parentElement;
+        for (let i = 0; i < 4 && cur; i++) {
+          const cr = cur.getBoundingClientRect();
+          if (cr.width <= 380 && cr.height >= rect.height + 24 && (cur.innerText || '').trim().length >= 1) { card = cur; break; }
+          cur = cur.parentElement;
+        }
+      }
+      if (card) set.add(card);
+    });
+    return [...set];
+  }
+
+  function extractFromVueTree(el) {
+    const tmp = [];
+    let cur = el;
+    for (let i = 0; i < 6 && cur; i++) {
+      const vc = cur.__vueParentComponent || cur.__vue__;
+      if (vc) {
+        try { if (vc.props) scanObject(vc.props, tmp, 0); } catch {}
+        try { if (vc.setupState) scanObject(vc.setupState, tmp, 0); } catch {}
+        try { if (vc.data) scanObject(vc.data, tmp, 0); } catch {}
+        try { if (vc.ctx?.$props) scanObject(vc.ctx.$props, tmp, 0); } catch {}
+      }
+      if (cur.__vnode?.props) {
+        try { scanObject(cur.__vnode.props, tmp, 0); } catch {}
+      }
+      if (tmp.length) break;
+      cur = cur.parentElement;
+    }
+    const withToken = tmp.find(x => x.url && x.url.includes('xsec_token'));
+    return withToken || tmp.find(x => x.url) || null;
+  }
+
+  // 针对小红书群聊卡片：优先无侵入读 Vue3 组件 props/setupState；若未拿到带 xsec_token 链接，再静默拦截 window.open / a.click 触发单次点击并缓存结果
   function scanVueCards() {
     if (!isChatContext()) return;
     const found = [];
-    const cards = document.querySelectorAll('.xhs-im-bubble-card-note');
+    const cards = findChatNoteCards();
     for (const card of cards) {
+      const cached = cardCache.get(card);
+      if (cached && cached.url) {
+        found.push({ id: cached.url, ...cached });
+        continue;
+      }
       const img = card.querySelector('img.xhs-im-bubble-card-note-cover, img[src*="xhscdn.com"]');
       const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
       const title = (lines[0] || '').slice(0, 80);
@@ -146,22 +207,28 @@
       const cover = img?.src || '';
       if (title.includes('仅自己可见')) continue;
 
-      capturedForCard = { url: '', title, author, cover };
-      silentCapture = true;
-      try {
-        card.click();
-      } catch {}
-      silentCapture = false;
-      if (capturedForCard.url) {
-        found.push({
-          id: capturedForCard.url,
-          url: capturedForCard.url,
-          title,
-          author,
-          cover
-        });
+      let bestUrl = '';
+      const vueHit = extractFromVueTree(card);
+      if (vueHit?.url && vueHit.url.includes('xsec_token')) {
+        bestUrl = vueHit.url;
+      } else {
+        capturedForCard = { url: '', title, author, cover };
+        silentCapture = true;
+        silentUntil = Date.now() + 120;
+        try {
+          card.click();
+          if (!capturedForCard.url && img) img.click();
+        } catch {}
+        silentCapture = false;
+        bestUrl = capturedForCard.url || vueHit?.url || '';
+        capturedForCard = null;
       }
-      capturedForCard = null;
+
+      if (bestUrl) {
+        const rec = { url: bestUrl, title, author, cover };
+        cardCache.set(card, rec);
+        found.push({ id: bestUrl, ...rec });
+      }
     }
     emitNotes(found);
   }
@@ -174,6 +241,7 @@
   const origOpen = window.open;
   if (typeof origOpen === 'function') {
     window.open = function (url, ...rest) {
+      const inSilent = silentCapture || Date.now() <= silentUntil;
       try {
         const u = extractNoteUrlFromString(String(url || ''));
         if (u) {
@@ -182,9 +250,10 @@
             return null;
           }
           emitNotes([{ id: u, url: u, title: '', author: '', cover: '' }]);
+          if (inSilent) return null;
         }
       } catch {}
-      if (silentCapture) return null;
+      if (inSilent) return null;
       return origOpen.call(this, url, ...rest);
     };
   }
@@ -192,11 +261,13 @@
   // 1b. 监听动态 <a>.click()（防止卡片通过创建隐藏 <a> 跳转）
   const origAnchorClick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function (...args) {
-    if (silentCapture) {
+    const inSilent = silentCapture || Date.now() <= silentUntil;
+    if (inSilent) {
       try {
         const u = extractNoteUrlFromString(this.href || this.getAttribute('href') || '');
-        if (u && capturedForCard) {
-          capturedForCard.url = u;
+        if (u) {
+          if (silentCapture && capturedForCard) capturedForCard.url = u;
+          else emitNotes([{ id: u, url: u, title: '', author: '', cover: '' }]);
           return;
         }
       } catch {}
