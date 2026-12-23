@@ -674,6 +674,51 @@ const inspirationVault = (() => {
     });
   }
 
+  async function clearVaultGallery() {
+    const cur = filteredItems();
+    const isFiltered = cur.length < state.items.length;
+    if (!cur.length) { toast('当前没有可清空的收藏素材'); return; }
+    const tip = isFiltered
+      ? `确定清空当前筛选出的 ${cur.length} 张素材？（共 ${state.items.length} 张，未筛选到的会保留；此操作会删除对应本地图片）`
+      : `确定清空整个灵感收藏夹的全部 ${state.items.length} 张素材？（此操作不可恢复，建议先导出跨端迁移包备份）`;
+    if (!confirm(tip)) return;
+    state.busy = true;
+    state.statusText = `正在清空 ${cur.length} 张收藏素材…`;
+    render();
+    try {
+      const payload = isFiltered ? { ids: cur.map(x => x.id) } : { clearAll: true };
+      const r = await fetch(apiBase() + 'delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json().catch(() => ({}));
+      // 兼容尚未重启的旧版后端：若单次 clearAll/ids 未生效，则自动按组/单条逐批删除
+      if (!r.ok || !res.ok || (res.removed || 0) === 0) {
+        if (!isFiltered) {
+          const gids = [...new Set(state.items.map(x => x.groupId).filter(Boolean))];
+          for (const gid of gids) {
+            await fetch(apiBase() + 'delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupId: gid }) });
+          }
+        } else {
+          for (const it of cur) {
+            await fetch(apiBase() + 'delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: it.id }) });
+          }
+        }
+      }
+      state.expandedGroup = null;
+      state.lightboxId = null;
+      await loadList();
+      state.statusText = `已清空 ${cur.length} 张收藏素材`;
+      toast(`已清空 ${cur.length} 张收藏素材`);
+    } catch (e) {
+      toast('清空失败：' + e.message);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
   async function deleteTarget(payload) {
     const r = await fetch(apiBase() + 'delete', {
       method: 'POST',
@@ -1233,6 +1278,7 @@ const inspirationVault = (() => {
           <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${activeLinksCount ? `<i class="v-dot on"></i> 解析中 (${activeLinksCount})` : pendingLinksCount ? `<i class="v-dot on"></i> 链接列表 (${pendingLinksCount})` : `链接列表 (${state.links.length})`}</button>
           <button type="button" data-vact="batchClean" ${state.busy ? 'disabled' : ''} title="批量扫描当前收藏，自动去白/黑边并把九宫格拆成多份存库">一键拆图/去边</button>
           <button type="button" class="v-ck-btn${state.showTransfer ? ' active' : ''}" data-vact="toggleTransfer">跨端导出/导入</button>
+          <button type="button" class="danger" data-vact="clearGallery" ${state.busy || !items.length ? 'disabled' : ''} title="清空当前筛选结果或整个灵感收藏夹">${items.length < state.items.length ? `清空当前 (${items.length})` : '清空收藏夹'}</button>
           <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
         </div>
         <div class="v-toolbar">
@@ -1422,6 +1468,7 @@ const inspirationVault = (() => {
       else if (act === 'groupToRef') { const grp = state.items.filter(x => x.groupId === val); if (grp.length) sendToStudio(grp, true); }
       else if (act === 'delItem') deleteTarget({ id: val });
       else if (act === 'delGroup') deleteTarget({ groupId: val });
+      else if (act === 'clearGallery') clearVaultGallery();
       else if (act === 'splitItem') splitVaultItem(val);
       else if (act === 'batchClean') batchSplitAndTrim();
       else if (act === 'pvToggle' && state.preview) {

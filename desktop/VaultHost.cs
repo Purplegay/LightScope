@@ -684,6 +684,8 @@ sealed partial class VaultHost : IDisposable {
         if (req == null) return Err(400, "无效的 JSON 请求");
         string id = req["id"]?.GetValue<string>() ?? "";
         string groupId = req["groupId"]?.GetValue<string>() ?? "";
+        bool clearAll = req["clearAll"]?.GetValue<bool>() == true;
+        var idSet = req["ids"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
 
         await gate.WaitAsync(ct);
         try {
@@ -693,8 +695,11 @@ sealed partial class VaultHost : IDisposable {
             for (int i = items.Count - 1; i >= 0; i--) {
                 var o = items[i]?.AsObject();
                 if (o == null) continue;
-                bool match = (!string.IsNullOrEmpty(id) && o["id"]?.GetValue<string>() == id)
-                    || (!string.IsNullOrEmpty(groupId) && o["groupId"]?.GetValue<string>() == groupId);
+                string itemId = o["id"]?.GetValue<string>() ?? "";
+                bool match = clearAll
+                    || (!string.IsNullOrEmpty(id) && itemId == id)
+                    || (!string.IsNullOrEmpty(groupId) && o["groupId"]?.GetValue<string>() == groupId)
+                    || (idSet.Count > 0 && idSet.Contains(itemId));
                 if (!match) continue;
                 if (o["file"]?.GetValue<string>() is string fn) removedFiles.Add(fn);
                 items.RemoveAt(i);
