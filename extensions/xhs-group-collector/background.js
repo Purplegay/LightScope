@@ -1,9 +1,9 @@
 // LightScope 本地桥接 Service Worker（仅与本机 127.0.0.1:47892 通信，不上传任何云端）
 const BRIDGE = 'http://127.0.0.1:47892/api/vault';
 
-async function readXhsCookieHeader() {
+async function readDomainCookieHeader(domain) {
   try {
-    const list = await chrome.cookies.getAll({ domain: 'xiaohongshu.com' });
+    const list = await chrome.cookies.getAll({ domain });
     if (!list || !list.length) return '';
     return list.map(c => `${c.name}=${c.value}`).join('; ');
   } catch {
@@ -21,29 +21,45 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return;
       }
       if (msg.type === 'syncCookie') {
-        const cookie = await readXhsCookieHeader();
-        if (!cookie) { sendResponse({ ok: false, error: '未读取到小红书 Cookie，请确认已登录' }); return; }
+        const plat = msg.platform === 'bilibili' ? 'bilibili' : 'xhs';
+        const domain = plat === 'bilibili' ? 'bilibili.com' : 'xiaohongshu.com';
+        const cookie = await readDomainCookieHeader(domain);
+        if (!cookie) { sendResponse({ ok: false, error: `未读取到 ${plat === 'bilibili' ? 'B站' : '小红书'} Cookie，请确认已登录` }); return; }
         const r = await fetch(`${BRIDGE}/sync-cookie`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ xhs: cookie })
+          body: JSON.stringify({ [plat]: cookie })
         });
         const data = await r.json();
         sendResponse({ ok: r.ok && data.ok, data, len: cookie.length });
         return;
       }
       if (msg.type === 'collect') {
-        const cookie = await readXhsCookieHeader();
+        const plat = msg.platform === 'bilibili' ? 'bilibili' : 'xhs';
+        const domain = plat === 'bilibili' ? 'bilibili.com' : 'xiaohongshu.com';
+        const cookie = await readDomainCookieHeader(domain);
         const r = await fetch(`${BRIDGE}/stage-links`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            collection: msg.collection || '小红书群聊',
+            platform: plat,
+            collection: msg.collection || (plat === 'bilibili' ? 'B站视频关键帧' : '小红书群聊'),
             items: msg.items || [],
+            maxFrames: msg.maxFrames || 6,
             cookie,
             saveCookie: !!cookie,
             autoParse: !!msg.autoParse
           })
+        });
+        const data = await r.json();
+        sendResponse({ ok: r.ok && data.ok, data });
+        return;
+      }
+      if (msg.type === 'ingestFrame') {
+        const r = await fetch(`${BRIDGE}/ingest-local`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(msg.payload)
         });
         const data = await r.json();
         sendResponse({ ok: r.ok && data.ok, data });

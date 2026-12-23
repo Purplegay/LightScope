@@ -232,8 +232,10 @@ sealed partial class VaultHost {
         if (req == null) return Err(400, "无效的 JSON 请求");
         string defaultCollection = (req["collection"]?.GetValue<string>() ?? "").Trim();
         string reqCookie = NormalizeCookieHeader(req["cookie"]?.GetValue<string>() ?? "");
+        string cookiePlatform = (req["platform"]?.GetValue<string>() ?? "xhs").Trim().ToLowerInvariant();
         bool saveCookie = req["saveCookie"]?.GetValue<bool>() == true;
         bool autoParse = req["autoParse"]?.GetValue<bool>() == true;
+        int maxFrames = Math.Clamp(req["maxFrames"]?.GetValue<int>() ?? 6, 2, 16);
 
         var incoming = new List<(string url, string key, string title, string author, string col, string cover)>();
         if (req["items"] is JsonArray arr && arr.Count > 0) {
@@ -273,7 +275,8 @@ sealed partial class VaultHost {
             }
             if (saveCookie && !string.IsNullOrEmpty(reqCookie)) {
                 var cookies = LoadCookiesUnsafe();
-                cookies["xhs"] = reqCookie;
+                string ckKey = cookiePlatform is "bilibili" or "douyin" ? cookiePlatform : "xhs";
+                cookies[ckKey] = reqCookie;
                 SaveCookiesUnsafe(cookies);
             }
             var links = LoadLinksUnsafe();
@@ -308,6 +311,7 @@ sealed partial class VaultHost {
                     ["author"] = it.author,
                     ["collection"] = it.col,
                     ["cover"] = it.cover,
+                    ["maxFrames"] = maxFrames,
                     ["status"] = alreadyInVault ? "skipped" : "pending",
                     ["message"] = alreadyInVault ? "收藏夹中已存在" : "待解析",
                     ["added"] = 0,
@@ -376,7 +380,8 @@ sealed partial class VaultHost {
                     Collection = o["collection"]?.GetValue<string>() ?? "",
                     FallbackTitle = o["title"]?.GetValue<string>() ?? "",
                     FallbackAuthor = o["author"]?.GetValue<string>() ?? "",
-                    FallbackImages = fbImgs
+                    FallbackImages = fbImgs,
+                    MaxFrames = Math.Clamp(o["maxFrames"]?.GetValue<int>() ?? 6, 2, 16)
                 });
             }
             SaveLinksUnsafe(links);
@@ -492,8 +497,9 @@ sealed partial class VaultHost {
         if (req == null) return Err(400, "无效的 JSON 请求");
         string defaultCollection = (req["collection"]?.GetValue<string>() ?? "").Trim();
         string reqCookie = NormalizeCookieHeader(req["cookie"]?.GetValue<string>() ?? "");
+        string cookiePlatform = (req["platform"]?.GetValue<string>() ?? "xhs").Trim().ToLowerInvariant();
         bool saveCookie = req["saveCookie"]?.GetValue<bool>() == true;
-        int maxFrames = Math.Clamp(req["maxFrames"]?.GetValue<int>() ?? 6, 2, 10);
+        int maxFrames = Math.Clamp(req["maxFrames"]?.GetValue<int>() ?? 6, 2, 16);
 
         var candidates = new List<CollectTask>();
         if (req["items"] is JsonArray arr && arr.Count > 0) {
@@ -547,7 +553,8 @@ sealed partial class VaultHost {
             }
             if (saveCookie && !string.IsNullOrEmpty(reqCookie)) {
                 var cookies = LoadCookiesUnsafe();
-                cookies["xhs"] = reqCookie;
+                string ckKey = cookiePlatform is "bilibili" or "douyin" ? cookiePlatform : "xhs";
+                cookies[ckKey] = reqCookie;
                 SaveCookiesUnsafe(cookies);
             }
         } finally { gate.Release(); }
@@ -791,6 +798,9 @@ sealed partial class VaultHost {
         if (string.IsNullOrEmpty(origin)) return true;
         return origin.StartsWith("https://www.xiaohongshu.com", StringComparison.OrdinalIgnoreCase)
             || origin.StartsWith("https://xiaohongshu.com", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("https://www.bilibili.com", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("https://bilibili.com", StringComparison.OrdinalIgnoreCase)
+            || origin.StartsWith("https://m.bilibili.com", StringComparison.OrdinalIgnoreCase)
             || origin.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase)
             || origin.StartsWith("extension://", StringComparison.OrdinalIgnoreCase)
             || origin.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase)
@@ -881,6 +891,11 @@ sealed partial class VaultHost {
                 }
                 if (reqPath == "/api/vault/sync-cookie") {
                     var (st, body) = await SaveCookiesAsync(reqBody, timeout.Token);
+                    await WriteBridgeJsonAsync(stream, st, body, allowOrigin, timeout.Token);
+                    return;
+                }
+                if (reqPath == "/api/vault/ingest-local") {
+                    var (st, body) = await IngestLocalAsync(reqBody, timeout.Token);
                     await WriteBridgeJsonAsync(stream, st, body, allowOrigin, timeout.Token);
                     return;
                 }

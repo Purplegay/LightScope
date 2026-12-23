@@ -36,6 +36,10 @@ Copy-Item -Path (Join-Path $srcExt '*') -Destination $destExt -Recurse -Force
 if (Test-Path $srcUserJs) {
     Copy-Item -LiteralPath $srcUserJs -Destination $destUserJs -Force
 }
+$srcBiliJs = Join-Path $root 'extensions\lightscope-bili-collector.user.js'
+if (Test-Path $srcBiliJs) {
+    Copy-Item -LiteralPath $srcBiliJs -Destination (Join-Path $destBase 'lightscope-bili-collector.user.js') -Force
+}
 
 Write-Host "      扩展目录：$destExt"
 Write-Host "      离线投递目录：$inboxDir"

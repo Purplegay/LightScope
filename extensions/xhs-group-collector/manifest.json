@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "LightScope 小红书群聊自动收藏助手",
-  "version": "1.0.0",
-  "description": "离线读取小红书网页版群聊分享的笔记链接，静默推送至本机 LightScope 灵感收藏夹（127.0.0.1:47892）自动去重收藏。",
+  "name": "LightScope 小红书 & B站 灵感收藏助手",
+  "version": "1.2.0",
+  "description": "离线读取小红书群聊分享链接，以及一键提取 B站 视频高光关键帧/当前播放帧至本机 LightScope 灵感收藏夹（127.0.0.1:47892）。",
   "permissions": ["cookies", "storage"],
   "host_permissions": [
     "https://www.xiaohongshu.com/*",
     "https://*.xiaohongshu.com/*",
+    "https://www.bilibili.com/*",
+    "https://*.bilibili.com/*",
     "http://127.0.0.1:47892/*"
   ],
   "background": {
@@ -22,6 +24,11 @@
     {
       "matches": ["https://www.xiaohongshu.com/*", "https://xiaohongshu.com/*"],
       "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://www.bilibili.com/video/*", "https://www.bilibili.com/list/*"],
+      "js": ["bili.js"],
       "run_at": "document_idle"
     }
   ]
