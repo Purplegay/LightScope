@@ -665,6 +665,7 @@ sealed partial class VaultHost {
 
         var fbClean = task.FallbackImages.Where(u => !IsJunkMediaUrl(u)).Distinct().ToList();
         ParsedPost post;
+        bool usedCoverFallback = false;
         try {
             post = platform switch {
                 "bilibili" => await ParseBilibiliAsync(task.Url, cookie, ct),
@@ -673,6 +674,7 @@ sealed partial class VaultHost {
                 _ => await ParseGenericImageOrPageAsync(task.Url, cookie, ct)
             };
         } catch (Exception) when (fbClean.Count > 0) {
+            usedCoverFallback = true;
             post = new ParsedPost(platform, task.Url, platform == "xhs" ? "https://www.xiaohongshu.com/" : task.Url,
                 string.IsNullOrWhiteSpace(task.FallbackTitle) ? "群聊分享笔记" : task.FallbackTitle,
                 string.IsNullOrWhiteSpace(task.FallbackAuthor) ? "小红书作者" : task.FallbackAuthor,
@@ -693,7 +695,7 @@ sealed partial class VaultHost {
         var savedItems = new List<JsonObject>();
 
         int imgIdx = 1;
-        var distinctImgs = post.ImageUrls.Where(u => !IsJunkMediaUrl(u)).Distinct().Take(12).ToList();
+        var distinctImgs = post.ImageUrls.Where(u => !IsJunkMediaUrl(u)).Distinct().Take(24).ToList();
         foreach (var imgUrl in distinctImgs) {
             try {
                 if (imgIdx > 1) await Task.Delay(Random.Shared.Next(300, 650), ct);
@@ -741,11 +743,14 @@ sealed partial class VaultHost {
             SaveVaultUnsafe(vault);
         } finally { gate.Release(); }
 
+        string doneMsg = usedCoverFallback
+            ? $"仅收录封面 {savedItems.Count} 张（原链缺 xsec_token 无法拉整篇多图）"
+            : $"已收录 {savedItems.Count} 张";
         lock (queueLock) totalDone++;
-        await UpdateLinkStatusAsync(task.LinkId, "done", $"已收录 {savedItems.Count} 张", savedItems.Count, title, author, CancellationToken.None);
+        await UpdateLinkStatusAsync(task.LinkId, "done", doneMsg, savedItems.Count, title, author, CancellationToken.None);
         AppendLog(new QueueLogEntry {
             Url = post.SourceUrl, Title = title, Collection = task.Collection,
-            Status = "done", Message = $"已收录 {savedItems.Count} 张",
+            Status = "done", Message = doneMsg,
             Added = savedItems.Count, At = now
         });
     }

@@ -799,60 +799,107 @@ sealed partial class VaultHost : IDisposable {
     async Task<ParsedPost> ParseXiaohongshuAsync(string url, string cookie, CancellationToken ct) {
         string finalUrl = url.Contains("xhslink.com", StringComparison.OrdinalIgnoreCase)
             ? await ResolveFinalUrlAsync(url, cookie, ct) : url;
-        string html = await FetchTextAsync(finalUrl, "https://www.xiaohongshu.com/", cookie, ct);
-        if (html.Contains("captcha", StringComparison.OrdinalIgnoreCase) && !html.Contains("__INITIAL_STATE__"))
-            throw new InvalidOperationException("小红书返回了安全校验页面，请先在「平台登录态」粘贴已登录的浏览器 Cookie 后重试。");
-        if (html.Contains("你访问的页面不见了", StringComparison.Ordinal)
-            || html.Contains("当前笔记暂时无法浏览", StringComparison.Ordinal)
-            || html.Contains("该笔记已删除", StringComparison.Ordinal))
-            throw new InvalidOperationException("小红书返回「你访问的页面不见了」（缺少有效 xsec_token、非笔记 ID 或笔记已失效）。");
+
+        var candidatesToTry = new List<string> { finalUrl };
+        var idMatch = Regex.Match(finalUrl, @"xiaohongshu\.com/(?:explore|discovery/item)/([a-f0-9]{24})", RegexOptions.IgnoreCase);
+        if (idMatch.Success && !finalUrl.Contains("xsec_token=", StringComparison.OrdinalIgnoreCase)) {
+            string nid = idMatch.Groups[1].Value;
+            string discUrl = $"https://www.xiaohongshu.com/discovery/item/{nid}";
+            if (!candidatesToTry.Contains(discUrl, StringComparer.OrdinalIgnoreCase)) candidatesToTry.Add(discUrl);
+        }
 
         string title = "小红书笔记", author = "小红书作者";
         var imgs = new List<string>();
         string? videoUrl = null;
+        string lastError = "该小红书链接不含有效图片或视频（可能为纯文本、缺少 xsec_token 或页面已失效）";
 
-        var m = Regex.Match(html, @"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>", RegexOptions.Singleline);
-        if (m.Success) {
-            string json = m.Groups[1].Value.Replace(":undefined", ":null");
-            try {
-                var state = JsonNode.Parse(json)?.AsObject();
-                var map = state?["note"]?["noteDetailMap"]?.AsObject();
-                JsonObject? note = null;
-                if (map != null) {
-                    foreach (var kv in map) {
-                        note = kv.Value?["note"]?.AsObject();
-                        if (note != null) break;
-                    }
-                }
-                if (note != null) {
-                    string t = note["title"]?.GetValue<string>() ?? "";
-                    string desc = note["desc"]?.GetValue<string>() ?? "";
-                    title = !string.IsNullOrWhiteSpace(t) ? t : (!string.IsNullOrWhiteSpace(desc) ? desc[..Math.Min(36, desc.Length)] : title);
-                    author = note["user"]?["nickname"]?.GetValue<string>() ?? author;
-                    var imgList = note["imageList"]?.AsArray();
-                    if (imgList != null) {
-                        foreach (var item in imgList) {
-                            string? u = item?["urlDefault"]?.GetValue<string>() ?? item?["url"]?.GetValue<string>();
-                            if (!string.IsNullOrWhiteSpace(u)) imgs.Add(u.StartsWith("http") ? u : "https:" + u);
+        foreach (var tryUrl in candidatesToTry) {
+            string html = await FetchTextAsync(tryUrl, "https://www.xiaohongshu.com/", cookie, ct);
+            if (html.Contains("captcha", StringComparison.OrdinalIgnoreCase) && !html.Contains("__INITIAL_STATE__")) {
+                lastError = "小红书返回了安全校验页面，请先在「平台登录态」粘贴已登录的浏览器 Cookie 后重试。";
+                continue;
+            }
+            if (html.Contains("你访问的页面不见了", StringComparison.Ordinal)
+                || html.Contains("当前笔记暂时无法浏览", StringComparison.Ordinal)
+                || html.Contains("该笔记已删除", StringComparison.Ordinal)) {
+                lastError = "小红书返回「你访问的页面不见了」（缺少有效 xsec_token、非笔记 ID 或笔记已失效）。";
+                continue;
+            }
+
+            var m = Regex.Match(html, @"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*</script>", RegexOptions.Singleline);
+            if (m.Success) {
+                string json = m.Groups[1].Value.Replace(":undefined", ":null");
+                try {
+                    var state = JsonNode.Parse(json)?.AsObject();
+                    var map = state?["note"]?["noteDetailMap"]?.AsObject();
+                    JsonObject? note = null;
+                    if (map != null) {
+                        string wantId = idMatch.Success ? idMatch.Groups[1].Value : "";
+                        // 跳过空占位（如 "undefined": { "note": {} }），优先命中带 imageList/video 的真实笔记
+                        foreach (var kv in map) {
+                            var cand = kv.Value?["note"]?.AsObject();
+                            if (cand == null || cand.Count == 0) continue;
+                            bool hasMedia = (cand["imageList"]?.AsArray()?.Count ?? 0) > 0 || cand["video"] != null;
+                            if (!string.IsNullOrEmpty(wantId) && string.Equals(kv.Key, wantId, StringComparison.OrdinalIgnoreCase) && hasMedia) {
+                                note = cand; break;
+                            }
+                            if (hasMedia && note == null) note = cand;
                         }
                     }
-                    var stream = note["video"]?["media"]?["stream"]?.AsObject();
-                    if (stream != null) {
-                        foreach (var codec in new[] { "h264", "h265" }) {
-                            string? vu = stream[codec]?[0]?["masterUrl"]?.GetValue<string>();
-                            if (!string.IsNullOrWhiteSpace(vu)) { videoUrl = vu; break; }
+                    if (note != null) {
+                        string t = note["title"]?.GetValue<string>() ?? "";
+                        string desc = note["desc"]?.GetValue<string>() ?? "";
+                        title = !string.IsNullOrWhiteSpace(t) ? t : (!string.IsNullOrWhiteSpace(desc) ? desc[..Math.Min(36, desc.Length)] : title);
+                        author = note["user"]?["nickname"]?.GetValue<string>() ?? author;
+                        var imgList = note["imageList"]?.AsArray();
+                        if (imgList != null) {
+                            foreach (var item in imgList) {
+                                string? u = item?["urlDefault"]?.GetValue<string>();
+                                if (string.IsNullOrWhiteSpace(u) && item?["infoList"] is JsonArray infoList) {
+                                    foreach (var info in infoList) {
+                                        if (string.Equals(info?["imageScene"]?.GetValue<string>(), "WB_DFT", StringComparison.OrdinalIgnoreCase)) {
+                                            u = info?["url"]?.GetValue<string>(); break;
+                                        }
+                                    }
+                                    u ??= infoList.FirstOrDefault()?["url"]?.GetValue<string>();
+                                }
+                                u ??= item?["url"]?.GetValue<string>() ?? item?["urlPre"]?.GetValue<string>();
+                                if (!string.IsNullOrWhiteSpace(u)) {
+                                    u = u.Replace("\\u002F", "/");
+                                    imgs.Add(u.StartsWith("http") ? u : "https:" + u);
+                                }
+                            }
+                        }
+                        var stream = note["video"]?["media"]?["stream"]?.AsObject();
+                        if (stream != null) {
+                            foreach (var codec in new[] { "h264", "h265" }) {
+                                string? vu = stream[codec]?[0]?["masterUrl"]?.GetValue<string>();
+                                if (!string.IsNullOrWhiteSpace(vu)) { videoUrl = vu; break; }
+                            }
                         }
                     }
+                } catch { }
+            }
+
+            // 补充解析小红书 SSR HTML 中的多条 og:image（仅收 xhscdn 内容图，排除站点 Logo）
+            if (imgs.Count <= 1) {
+                foreach (Match om in Regex.Matches(html, @"<meta[^>]+(?:name|property)=[""']og:image[""'][^>]+content=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) {
+                    string u = WebUtility.HtmlDecode(om.Groups[1].Value).Trim();
+                    if (u.StartsWith("//")) u = "https:" + u;
+                    if (u.Contains("xhscdn.com", StringComparison.OrdinalIgnoreCase) && !IsJunkMediaUrl(u))
+                        imgs.Add(u);
                 }
-            } catch { }
+            }
+
+            imgs = imgs.Where(u => !IsJunkMediaUrl(u)).Distinct().ToList();
+            if (imgs.Count > 0 || videoUrl != null) {
+                finalUrl = tryUrl;
+                break;
+            }
         }
+
         if (imgs.Count == 0 && videoUrl == null) {
-            // 小红书页面若 __INITIAL_STATE__ 中无任何笔记图片与视频，禁止回退抓通用 <img>（否则会抓到小红书 Logo / 404 图标）
-            throw new InvalidOperationException("该小红书链接不含有效图片或视频（可能为纯文本、缺少 xsec_token 或页面已失效）");
-        }
-        imgs = imgs.Where(u => !IsJunkMediaUrl(u)).Distinct().ToList();
-        if (imgs.Count == 0 && videoUrl == null) {
-            throw new InvalidOperationException("已排除小红书站点图标/占位图，无有效内容图片。");
+            throw new InvalidOperationException(lastError);
         }
         return new ParsedPost("xhs", finalUrl, "https://www.xiaohongshu.com/", title, author, imgs, videoUrl);
     }
