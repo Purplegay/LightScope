@@ -146,6 +146,7 @@ sealed class Share:IDisposable {
     readonly CancellationTokenSource stop=new();
     readonly string path="/"+Convert.ToHexString(RandomNumberGenerator.GetBytes(10));
     readonly byte[] html;
+    readonly string? htmlFile;
     readonly string? aiDir;
     readonly RigLlmHost? rigLlm;
     readonly VaultHost? vault;
@@ -153,7 +154,11 @@ sealed class Share:IDisposable {
     readonly IReadOnlyDictionary<string,string>? models;
     public Share(IPAddress ip,byte[] content,string? assetsDir=null,IReadOnlyDictionary<string,string>? modelFiles=null){
         html=content;aiDir=assetsDir;models=modelFiles;
-        if(IPAddress.IsLoopback(ip)){rigLlm=new RigLlmHost();vault=new VaultHost();}
+        if(IPAddress.IsLoopback(ip)){
+            string candidate=Path.Combine(AppContext.BaseDirectory,"LightScope-Web.html");
+            if(File.Exists(candidate))htmlFile=candidate;
+            rigLlm=new RigLlmHost();vault=new VaultHost();
+        }
         socket=new(ip,0);socket.Start(16);
         Url="http://"+socket.LocalEndpoint+path;
         _=Serve(stop.Token);
@@ -201,10 +206,12 @@ sealed class Share:IDisposable {
             var parts=(lineEnd>0?request[..lineEnd]:request).Split(' ');
             string method=parts.Length>0?parts[0]:"",reqPath=parts.Length>1?parts[1].Split('?')[0]:"";
             if(method=="GET"&&reqPath==path){
-                string response="HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+html.Length+"\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-                if(html.Length>4*1024*1024)timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                byte[] body=html;
+                if(htmlFile!=null&&File.Exists(htmlFile))try{body=File.ReadAllBytes(htmlFile);}catch{}
+                string response="HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+body.Length+"\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                if(body.Length>4*1024*1024)timeout.CancelAfter(TimeSpan.FromMinutes(3));
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
-                await stream.WriteAsync(html,timeout.Token);
+                await stream.WriteAsync(body,timeout.Token);
                 return;
             }
             if(rigLlm!=null&&method=="GET"&&reqPath==path+"/api/rig-llm-status"){
