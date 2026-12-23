@@ -146,6 +146,10 @@
          vec3 warmShift = vec3(1.18, .96, .84);
          float w = clamp(sssStrength * termBand * edgeScatter, 0., .38);
          reflectedLight.directDiffuse = mix(reflectedLight.directDiffuse, reflectedLight.directDiffuse * warmShift, w);
+         // Zero-sampler procedural micro-pore sheen breakup (mean 1.0, strictly 0 when unlit).
+         vec3 p = geometryPosition * 210.;
+         float grain = fract(sin(dot(floor(p) + fract(p) * .5, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+         reflectedLight.directSpecular *= .92 + .16 * grain;
        }`);
    };
    mat.needsUpdate=true;
@@ -388,7 +392,7 @@
    profiles.set(mode,map);
    return map;
  }
- function emitter(T,L,i,withArea=false){
+ function emitter(T,L,i,withArea=false,maxShadowIdx=4){
    const kind=lightTarget(L),side=L.angle<0?-1:1;
    const dist=lightDistance(L,i);
    const a=L.angle*Math.PI/180,e=L.height*Math.PI/180,horiz=dist*Math.cos(e);
@@ -434,7 +438,7 @@
      spot.map=beamProfile(T,fresnelLens?'fresnel':wide?'wide':'tall');
      spot.shadow.camera.up.copy(up).applyQuaternion(orientation);
    }
-   if(i<4){
+   if(i<maxShadowIdx){
      spot.castShadow=true;
      spot.shadow.mapSize.set(1024,1024);
      spot.shadow.bias=-.0005;spot.shadow.normalBias=.02;
@@ -451,6 +455,27 @@
    if(count>6)return i<2?1:0;
    return i===0?4:i===1?1:0;
  }
+ // Live-stage WebGL texture-unit guard (keeps total samplers <= 15 so 6-10 light
+ // rigs with RectAreaLight + PMREM + projected modifiers never overflow 16 units).
+ function liveTextureBudgets(lights){
+   let projCount=0,hasArea=false;
+   for(let j=0;j<lights.length;j++){
+     const L=lights[j],ms=modifierSpec(L.modifier||defaultModifier(L,j));
+     if(ms.shape==='wash'||ms.shape==='tube'||ms.shape==='strip'||ms.shape==='fresnel')projCount++;
+     if(ltcReady&&(ms.shape==='octa'||ms.shape==='para'||ms.shape==='strip'||ms.shape==='tube'||ms.shape==='wash'||ms.shape==='bounce'))hasArea=true;
+   }
+   const fixed=1+(hasArea?2:0); // PMREM envMap + LTC_1/LTC_2
+   const availForShadows=Math.max(1,15-fixed-projCount);
+   const maxShadowIdx=Math.min(4,lights.length,availForShadows);
+   let floorLeft=Math.max(0,availForShadows-maxShadowIdx);
+   const floorSlots=lights.map((_,i)=>{
+     const want=shadowBudget(lights.length,i);
+     const give=Math.min(want,floorLeft);
+     floorLeft-=give;
+     return give;
+   });
+   return {maxShadowIdx,floorSlots};
+ }
  function floorReturn(T,beam,model,floor,shadowSlots){
    const {spot,orientation,wide,tall}=beam;
    const origin=spot.position,axis=spot.target.position.clone().sub(origin).normalize();
@@ -458,37 +483,67 @@
    if(axis.y>=Math.sin(spot.angle)||!spot.intensity||!spot.color.getHex())return null;
    const narrow=new T.Vector3(wide?0:1,wide?1:0,0).applyQuaternion(orientation);
    const smooth=t=>t*t*(3-2*t);
-   let blockers=model.userData._blockers;
+   let blockers=model.userData._blockers,blockerBounds=model.userData._blockerBounds;
    if(!blockers){
      blockers=[];
+     blockerBounds=new T.Box3();
      model.updateMatrixWorld(true);
      model.traverse(o=>{
        if(!o.castShadow||!o.isMesh)return;
-       if(o.userData.tiles)blockers.push(...o.userData.tiles);
-       else blockers.push(new T.Box3().setFromObject(o));
+       if(o.userData.tiles){
+         for(const b of o.userData.tiles){blockers.push(b);blockerBounds.union(b)}
+       }else{
+         const b=new T.Box3().setFromObject(o);
+         blockers.push(b);blockerBounds.union(b);
+       }
      });
      model.userData._blockers=blockers;
+     model.userData._blockerBounds=blockers.length>1?blockerBounds:null;
    }
    const ray=new T.Ray(origin),hit=new T.Vector3();
    const samples=[];
    let flux=0,mx=0,mz=0;
-   const step=.20;
-   for(let iz=0;iz<34;iz++)for(let ix=0;ix<50;ix++){
-     const x=(ix+.5)*step-5,z=(iz+.5)*step-1.8;
-     if(z<floor.userData.limit)continue;
-     const v=ray.direction.set(x,0,z).sub(origin),d=v.length();
-     v.divideScalar(d);
-     const cos=axis.dot(v);
-     if(cos<=edge||blockers.some(b=>ray.intersectBox(b,hit)&&hit.distanceTo(origin)<d))continue;
-     let profile=smooth(clamp((cos-edge)/(core-edge)));
-     if(wide||tall){
-       const uv=Math.abs(narrow.dot(v))/(cos*Math.tan(spot.angle));
-       profile*=1-.85*smooth(clamp((uv-.12)/.63));
+   const step=.20,step2=step*step;
+   const ox=origin.x,oy=origin.y,oz=origin.z,oy2=oy*oy;
+   const ax=axis.x,ay=axis.y,az=axis.z;
+   const nx=narrow.x,ny=narrow.y,nz=narrow.z;
+   const limit=floor.userData.limit;
+   const invCoreSpan=1/Math.max(1e-6,core-edge);
+   const tanAng=Math.tan(spot.angle),invDist=1/spot.distance,maxDist2=spot.distance*spot.distance;
+   const hasShape=wide||tall,decay=spot.decay,baseEnergy=spot.intensity*oy*step2;
+   const bn=blockers.length;
+   for(let iz=0;iz<34;iz++){
+     const z=(iz+.5)*step-1.8;
+     if(z<limit)continue;
+     const dz=z-oz,dz2=dz*dz+oy2;
+     for(let ix=0;ix<50;ix++){
+       const x=(ix+.5)*step-5;
+       const dx=x-ox,d2=dx*dx+dz2;
+       if(d2>=maxDist2)continue;
+       const d=Math.sqrt(d2),invD=1/d;
+       const vx=dx*invD,vy=-oy*invD,vz=dz*invD;
+       const cos=ax*vx+ay*vy+az*vz;
+       if(cos<=edge)continue;
+       if(bn>0){
+         ray.direction.set(vx,vy,vz);
+         if(!blockerBounds||(ray.intersectBox(blockerBounds,hit)&&hit.distanceToSquared(origin)<d2)){
+           let blocked=false;
+           for(let k=0;k<bn;k++){
+             if(ray.intersectBox(blockers[k],hit)&&hit.distanceToSquared(origin)<d2){blocked=true;break}
+           }
+           if(blocked)continue;
+         }
+       }
+       let profile=smooth(clamp((cos-edge)*invCoreSpan));
+       if(hasShape){
+         const uv=Math.abs(nx*vx+ny*vy+nz*vz)/(cos*tanAng);
+         profile*=1-.85*smooth(clamp((uv-.12)/.63));
+       }
+       const fall=clamp(1-(d*invDist)**4);
+       const energy=baseEnergy*profile*invD*fall*fall/(decay===2?d2:d**decay);
+       if(energy>0)samples.push({x,z,energy});
+       flux+=energy;mx+=x*energy;mz+=z*energy;
      }
-     const incident=spot.intensity*profile*(origin.y/d)*clamp(1-(d/spot.distance)**4)**2/d**spot.decay;
-     const energy=incident*step*step;
-     if(energy>0)samples.push({x,z,energy});
-     flux+=energy;mx+=x*energy;mz+=z*energy;
    }
    if(flux<.01)return null;
    // Bilinear splat about the flux centroid. Preserve both total energy
@@ -1020,14 +1075,16 @@
    const rimPower=()=>fringeFlux(last.map(q=>q.spot));
    return {render,close,region,flux,rimPower,projectFace,foreground:(j,id)=>(owners[id]||mask)[j]>127};
  }
- function buildLightRig(T,L,i,isSel){
+ function buildLightRig(T,L,i,isSel,budgets){
    const g=new T.Group(),localPickables=[];
-   const sourceBeam=emitter(T,L,i,true),{spot,area,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
+   const maxShadowIdx=budgets?budgets.maxShadowIdx:4;
+   const fSlots=budgets?budgets.floorSlots[i]:shadowBudget(rigState.lights.length,i);
+   const sourceBeam=emitter(T,L,i,true,maxShadowIdx),{spot,area,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
    const muted=mutedPreview.has(L);
    if(muted){spot.intensity=0;if(area)area.intensity=0}
    if(!outdoorMode)roomReturn(T,L,spot);
    if(!outdoorMode&&rigState.floorEnabled!==false){
-     const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,shadowBudget(rigState.lights.length,i));
+     const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,fSlots);
      if(bounce)g.add(bounce);
    }
    if(framed()){g.add(spot,spot.target);if(area)g.add(area);g.userData={spot,pickables:localPickables,anchor:null};return g}
@@ -1280,8 +1337,10 @@
      liveRigCache=[];liveCacheSubject=subject;
    }
    const sel=clamp(rigState.selected,0,rigState.lights.length-1);
+   const budgets=liveTextureBudgets(rigState.lights);
    const envKey=JSON.stringify([
      outdoorMode,!!framed(),rigState.floorEnabled!==false,!!rigState.turnHead,rigState.lights.length,
+     budgets.maxShadowIdx,
      rigState.floorProfile?.floor??null,rigState.floorProfile?.wall??null,rigState.floorProfile?.wallShift??null
    ]);
    const nextCache=[];
@@ -1289,7 +1348,7 @@
    rigState.lights.forEach((L,i)=>{
      const isSel=i===sel,muted=mutedPreview.has(L);
      const key=envKey+'|'+JSON.stringify([
-       i,isSel,muted,shadowBudget(rigState.lights.length,i),
+       i,isSel,muted,budgets.floorSlots[i],
        L.role,L.returnSide,L.returnMix,L.returnHeight,L.returnAngle,
        L.dist,L.aimY,L.headYaw,L.headPitch,L.headRoll,
        L.angle,L.height,L.ev,L.hex,L.modifier,L.soft,L.isRgb,L.label
@@ -1298,7 +1357,7 @@
      if(entry&&entry.key===key){
        nextCache[i]=entry;
      }else{
-       const group=buildLightRig(THREE,L,i,isSel);
+       const group=buildLightRig(THREE,L,i,isSel,budgets);
        entry={key,group,spot:group.userData.spot,pickables:group.userData.pickables,anchor:group.userData.anchor};
        nextCache[i]=entry;
      }

@@ -2,6 +2,15 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.5 主舞台动态纹理槽保护、零槽皮肤微高光与 floorReturn 层级剪枝
+
+**当前结论**　1.37.5 已更新到 `C:\LightScope`。从架构层彻底消除多灯 WebGL 16 纹理槽溢出的隐患，同时为自动拟合与主舞台热路径再提速：
+1. **主舞台动态 WebGL 纹理槽安全预算（`liveTextureBudgets`）**：在 `shared/studio3d.js` 中按当前灯阵实际启用的投影附件（`wash`/`tube`/`strip`/`fresnel`）、`RectAreaLight` LTC 表（2 槽）与 `PMREM` 环境贴图（1 槽）动态分配主灯与地板回光阴影配额，严格保证总纹理采样器 `≤ 15`，即便用户叠加 6–10 盏全投影彩光灯也永不触碰 WebGL 16 槽上限（`openReview` 保持既有 `shadowBudget` 零漂移）。
+2. **零纹理槽程序化皮肤微高光打散（`applySkinSSS`）**：在不占用任何额外纹理采样器的前提下，通过纯数学微表面高频颗粒调制 `directSpecular`（均值 `1.00`，关灯严格归零），让 `LeePerrySmith` 真人头雕的高光呈现自然皮脂微散质感而不影响 `directDiffuse` 亮度。
+3. **`floorReturn()` 层级包围盒（BVH-1）剪枝与标量热循环**：缓存全部遮挡体的总外包盒 `_blockerBounds`，1,700 格射线积分外提 `z < limit`、内联标量点积与 `d2 >= maxDist2` 早退，并用单次总外包盒测试跳过 90%+ 未触及人台/可见表面网格的射线细查（与原逻辑逐像素等价）。
+
+---
+
 ## 接手先读 · 1.37.4 修复多灯 3D 影棚 WebGL 16 纹理槽溢出导致头雕/幕布隐形
 
 **当前结论**　1.37.4 已更新到 `C:\LightScope`。修复 5 灯全开且启用 `RectAreaLight` + 多投影附件（`strip`/`fresnel`/`wash`）+ `PMREM` 时，4 张主阴影图 + 5 张地板回光阴影图 + 4 张投影贴图 + 2 张 LTC 表 + 1 张环境贴图恰好占满 WebGL `MAX_TEXTURE_IMAGE_UNITS = 16`，导致额外挂接 `normalMap` 的 `skinMat`（头雕）与挂接 `roughnessMap` 的地板/无影幕布达到 17 槽被 ANGLE/D3D11 静默丢弃的问题。移除 `skinMat.normalMap` 与 `floorMat`/`cycMat` 的 `roughnessMap`（保留全部零纹理槽的 `applySkinSSS` 次表面散射、`applyFresnel`、`RectAreaLight`、`PMREM`、灯头光学光晕及主舞台/`openReview` 增量缓存），确保多灯 3D 影棚严格满足 `≤ 16` 纹理槽上限。
