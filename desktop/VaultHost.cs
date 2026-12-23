@@ -18,6 +18,7 @@ namespace LightScope;
 sealed class VaultHost : IDisposable {
     readonly string rootDir;
     readonly string mediaDir;
+    readonly string stagingDir;
     readonly string vaultPath;
     readonly string cookiePath;
     readonly SemaphoreSlim gate = new(1, 1);
@@ -27,9 +28,11 @@ sealed class VaultHost : IDisposable {
     public VaultHost(string? customRoot = null) {
         rootDir = customRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightScope", "Vault");
         mediaDir = Path.Combine(rootDir, "media");
+        stagingDir = Path.Combine(rootDir, "staging");
         vaultPath = Path.Combine(rootDir, "vault.json");
         cookiePath = Path.Combine(rootDir, "cookies.json");
         Directory.CreateDirectory(mediaDir);
+        Directory.CreateDirectory(stagingDir);
     }
 
     public void Dispose() => gate.Dispose();
@@ -112,6 +115,276 @@ sealed class VaultHost : IDisposable {
         if (ext is not (".jpg" or ".jpeg" or ".png" or ".webp")) return null;
         string full = Path.Combine(mediaDir, name);
         return File.Exists(full) ? full : null;
+    }
+
+    public string? ResolveStagingFile(string token, string name) {
+        if (!Regex.IsMatch(token, "^[a-f0-9]{12}$")) return null;
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Contains("..")) return null;
+        string ext = Path.GetExtension(name).ToLowerInvariant();
+        if (ext is not (".jpg" or ".jpeg" or ".png" or ".webp")) return null;
+        string full = Path.Combine(stagingDir, token, name);
+        return File.Exists(full) ? full : null;
+    }
+
+    void CleanupOldStaging() {
+        try {
+            if (!Directory.Exists(stagingDir)) return;
+            var cutoff = DateTime.UtcNow.AddHours(-2);
+            foreach (var d in Directory.GetDirectories(stagingDir)) {
+                if (Directory.GetCreationTimeUtc(d) < cutoff)
+                    try { Directory.Delete(d, true); } catch { }
+            }
+        } catch { }
+    }
+
+    public async Task<(int status, byte[] body)> PreviewUrlAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        string rawText = (req["url"]?.GetValue<string>() ?? "").Trim();
+        int maxFrames = Math.Clamp(req["maxFrames"]?.GetValue<int>() ?? 8, 2, 12);
+
+        var urlMatch = Regex.Match(rawText, @"https?://[^\s""'<>，。！？、\]】）)]+", RegexOptions.IgnoreCase);
+        if (!urlMatch.Success) return Err(400, "未在粘贴内容中识别到有效的 http/https 链接");
+        string inputUrl = urlMatch.Value.TrimEnd('.', ',', ';', ')', ']', '】', '）');
+
+        Dictionary<string, string> cookies;
+        await gate.WaitAsync(ct);
+        try { cookies = LoadCookiesUnsafe(); } finally { gate.Release(); }
+
+        string platform = DetectPlatform(inputUrl);
+        string cookie = cookies.TryGetValue(platform, out var ck) ? ck : "";
+
+        ParsedPost post;
+        try {
+            post = platform switch {
+                "bilibili" => await ParseBilibiliAsync(inputUrl, cookie, ct),
+                "xhs" => await ParseXiaohongshuAsync(inputUrl, cookie, ct),
+                "douyin" => await ParseDouyinAsync(inputUrl, cookie, ct),
+                _ => await ParseGenericImageOrPageAsync(inputUrl, cookie, ct)
+            };
+        } catch (Exception e) {
+            return Err(422, e.Message);
+        }
+
+        CleanupOldStaging();
+        string token = NewId();
+        string stagePath = Path.Combine(stagingDir, token);
+        Directory.CreateDirectory(stagePath);
+
+        var candidates = new JsonArray();
+        int idx = 1;
+        // 1. Download candidate images (up to 18 for web pages / posts)
+        foreach (var imgUrl in post.ImageUrls.Distinct().Take(18)) {
+            try {
+                var (bytes, ext) = await DownloadBytesAsync(imgUrl, post.Referer, cookie, ct);
+                if (bytes.Length < 1536) continue;
+                string fn = $"c_{idx:D2}{ext}";
+                await File.WriteAllBytesAsync(Path.Combine(stagePath, fn), bytes, ct);
+                candidates.Add(new JsonObject {
+                    ["file"] = fn,
+                    ["label"] = post.ImageUrls.Count > 1 ? $"图片 {idx}" : "原图",
+                    ["kind"] = "image"
+                });
+                idx++;
+            } catch { }
+        }
+
+        // 2. Extract video keyframes if video stream / direct video URL is available
+        string videoWarning = "";
+        if (!string.IsNullOrWhiteSpace(post.VideoUrl)) {
+            string? ffmpeg = ResolveFfmpeg();
+            if (ffmpeg == null) {
+                videoWarning = "本机未检测到 ffmpeg，无法自动提取视频关键帧。";
+            } else {
+                string tmpVid = Path.Combine(Path.GetTempPath(), "ls_dl_" + NewId() + ".mp4");
+                try {
+                    bool isHls = post.VideoUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+                    List<byte[]> frames;
+                    if (isHls) {
+                        frames = await ExtractVideoKeyframesAsync(post.VideoUrl, maxFrames, ct);
+                    } else {
+                        await DownloadToFileAsync(post.VideoUrl, post.Referer, cookie, tmpVid, ct);
+                        frames = await ExtractVideoKeyframesAsync(tmpVid, maxFrames, ct);
+                    }
+                    int fIdx = 1;
+                    foreach (var fb in frames) {
+                        string fn = $"kf_{fIdx:D2}.jpg";
+                        await File.WriteAllBytesAsync(Path.Combine(stagePath, fn), fb, ct);
+                        candidates.Add(new JsonObject {
+                            ["file"] = fn,
+                            ["label"] = $"视频关键帧 {fIdx}",
+                            ["kind"] = "video_frame"
+                        });
+                        fIdx++;
+                    }
+                } catch (Exception ve) {
+                    videoWarning = "视频关键帧提取受限：" + ve.Message;
+                } finally {
+                    try { if (File.Exists(tmpVid)) File.Delete(tmpVid); } catch { }
+                }
+            }
+        }
+
+        if (candidates.Count == 0) {
+            try { Directory.Delete(stagePath, true); } catch { }
+            string hint = string.IsNullOrEmpty(cookie)
+                ? $"未能提取到图片或视频，请先在「登录态」填入 {PlatformLabel(platform)} 浏览器 Cookie 后重试（或直接导入本地图/视频）。"
+                : $"未能从该链接提取到图片或视频（可能遇到风控、需更新 {PlatformLabel(platform)} Cookie 或链接已失效）。";
+            return Err(422, hint);
+        }
+
+        var metaObj = new JsonObject {
+            ["token"] = token,
+            ["platform"] = post.Platform,
+            ["sourceUrl"] = post.SourceUrl,
+            ["title"] = post.Title,
+            ["author"] = post.Author,
+            ["warning"] = videoWarning,
+            ["candidates"] = candidates
+        };
+        await File.WriteAllTextAsync(Path.Combine(stagePath, "meta.json"), metaObj.ToJsonString(jsonOpts), Encoding.UTF8, ct);
+        metaObj["ok"] = true;
+        return (200, Encoding.UTF8.GetBytes(metaObj.ToJsonString()));
+    }
+
+    public async Task<(int status, byte[] body)> PreviewLocalAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        string title = (req["title"]?.GetValue<string>() ?? "本地灵感").Trim();
+        string author = (req["author"]?.GetValue<string>() ?? "本地收藏").Trim();
+        int maxFrames = Math.Clamp(req["maxFrames"]?.GetValue<int>() ?? 8, 2, 12);
+        var files = req["files"]?.AsArray();
+        if (files == null || files.Count == 0) return Err(400, "未提供图片或视频文件");
+
+        CleanupOldStaging();
+        string token = NewId();
+        string stagePath = Path.Combine(stagingDir, token);
+        Directory.CreateDirectory(stagePath);
+
+        var candidates = new JsonArray();
+        int idx = 1;
+        foreach (var node in files) {
+            var f = node?.AsObject();
+            if (f == null) continue;
+            string fname = f["name"]?.GetValue<string>() ?? "media";
+            string dataUrl = f["dataUrl"]?.GetValue<string>() ?? "";
+            int comma = dataUrl.IndexOf(',');
+            if (comma < 0) continue;
+            string meta = dataUrl[..comma].ToLowerInvariant();
+            byte[] bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+            bool isVideo = meta.Contains("video/") || Regex.IsMatch(fname, @"\.(mp4|mov|webm|mkv|m4v)$", RegexOptions.IgnoreCase);
+            if (isVideo) {
+                string tmpVid = Path.Combine(Path.GetTempPath(), "ls_vid_" + NewId() + Path.GetExtension(fname));
+                try {
+                    await File.WriteAllBytesAsync(tmpVid, bytes, ct);
+                    var frames = await ExtractVideoKeyframesAsync(tmpVid, maxFrames, ct);
+                    int fIdx = 1;
+                    foreach (var fb in frames) {
+                        string fn = $"kf_{idx++:D2}.jpg";
+                        await File.WriteAllBytesAsync(Path.Combine(stagePath, fn), fb, ct);
+                        candidates.Add(new JsonObject {
+                            ["file"] = fn,
+                            ["label"] = $"{Path.GetFileNameWithoutExtension(fname)} · 关键帧 {fIdx++}",
+                            ["kind"] = "video_frame"
+                        });
+                    }
+                } finally {
+                    try { if (File.Exists(tmpVid)) File.Delete(tmpVid); } catch { }
+                }
+            } else {
+                string ext = meta.Contains("png") ? ".png" : meta.Contains("webp") ? ".webp" : ".jpg";
+                string fn = $"c_{idx++:D2}{ext}";
+                await File.WriteAllBytesAsync(Path.Combine(stagePath, fn), bytes, ct);
+                candidates.Add(new JsonObject {
+                    ["file"] = fn,
+                    ["label"] = Path.GetFileNameWithoutExtension(fname),
+                    ["kind"] = "image"
+                });
+            }
+        }
+        if (candidates.Count == 0) {
+            try { Directory.Delete(stagePath, true); } catch { }
+            return Err(400, "未能提取有效图片或视频关键帧");
+        }
+        var metaObj = new JsonObject {
+            ["token"] = token,
+            ["platform"] = "local",
+            ["sourceUrl"] = "",
+            ["title"] = title,
+            ["author"] = author,
+            ["warning"] = "",
+            ["candidates"] = candidates
+        };
+        await File.WriteAllTextAsync(Path.Combine(stagePath, "meta.json"), metaObj.ToJsonString(jsonOpts), Encoding.UTF8, ct);
+        metaObj["ok"] = true;
+        return (200, Encoding.UTF8.GetBytes(metaObj.ToJsonString()));
+    }
+
+    public async Task<(int status, byte[] body)> CommitPreviewAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        string token = req["token"]?.GetValue<string>() ?? "";
+        if (!Regex.IsMatch(token, "^[a-f0-9]{12}$")) return Err(400, "无效的预览令牌");
+        string stagePath = Path.Combine(stagingDir, token);
+        string metaPath = Path.Combine(stagePath, "meta.json");
+        if (!File.Exists(metaPath)) return Err(404, "预览已过期或已被取消");
+
+        if (req["cancel"]?.GetValue<bool>() == true) {
+            try { Directory.Delete(stagePath, true); } catch { }
+            return (200, Encoding.UTF8.GetBytes("{\"ok\":true,\"cancelled\":true}"));
+        }
+
+        var selected = req["selected"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
+        if (selected.Count == 0) return Err(400, "请至少勾选一张图片或关键帧");
+
+        var meta = JsonNode.Parse(await File.ReadAllTextAsync(metaPath, Encoding.UTF8, ct))!.AsObject();
+        string title = (req["title"]?.GetValue<string>() ?? meta["title"]?.GetValue<string>() ?? "灵感素材").Trim();
+        string author = (req["author"]?.GetValue<string>() ?? meta["author"]?.GetValue<string>() ?? "未知作者").Trim();
+        string platform = meta["platform"]?.GetValue<string>() ?? "web";
+        string sourceUrl = meta["sourceUrl"]?.GetValue<string>() ?? "";
+        string collection = (req["collection"]?.GetValue<string>() ?? "").Trim();
+
+        string groupId = "g_" + NewId();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var savedItems = new List<JsonObject>();
+        int idx = 1;
+
+        foreach (var candNode in meta["candidates"]!.AsArray()) {
+            var c = candNode?.AsObject();
+            if (c == null) continue;
+            string fn = c["file"]?.GetValue<string>() ?? "";
+            if (!selected.Contains(fn)) continue;
+            string? srcFile = ResolveStagingFile(token, fn);
+            if (srcFile == null) continue;
+            string ext = Path.GetExtension(fn).ToLowerInvariant();
+            string id = "i_" + NewId();
+            string destName = id + ext;
+            File.Move(srcFile, Path.Combine(mediaDir, destName), true);
+            string kind = c["kind"]?.GetValue<string>() ?? "image";
+            string itemTitle = selected.Count > 1
+                ? (kind == "video_frame" ? $"{title} · 关键帧 {idx++}" : $"{title} ({idx++}/{selected.Count})")
+                : title;
+            savedItems.Add(MakeItem(id, groupId, destName, itemTitle, author, platform, sourceUrl, kind, collection, now, null));
+        }
+
+        try { Directory.Delete(stagePath, true); } catch { }
+        if (savedItems.Count == 0) return Err(400, "未找到已勾选的文件");
+
+        await gate.WaitAsync(ct);
+        try {
+            var vault = LoadVaultUnsafe();
+            UpsertGroupUnsafe(vault, groupId, title, author, platform, sourceUrl, collection, now, savedItems.Count);
+            var arr = vault["items"]!.AsArray();
+            foreach (var it in savedItems) arr.Insert(0, it);
+            SaveVaultUnsafe(vault);
+            var resp = new JsonObject {
+                ["ok"] = true,
+                ["groupId"] = groupId,
+                ["added"] = savedItems.Count,
+                ["title"] = title
+            };
+            return (200, Encoding.UTF8.GetBytes(resp.ToJsonString()));
+        } finally { gate.Release(); }
     }
 
     public async Task<(int status, byte[] body)> SaveCookiesAsync(byte[] reqBody, CancellationToken ct) {
@@ -608,11 +881,34 @@ sealed class VaultHost : IDisposable {
     }
 
     async Task<ParsedPost> ParseGenericImageOrPageAsync(string url, string cookie, CancellationToken ct) {
+        string cleanName = "网页视频";
+        try { cleanName = Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath); } catch { }
+        if (string.IsNullOrWhiteSpace(cleanName)) cleanName = "网络素材";
+
+        // 1. Direct image URL
         if (Regex.IsMatch(url, @"\.(jpg|jpeg|png|webp)(\?|$)", RegexOptions.IgnoreCase)) {
-            return new ParsedPost("web", url, url, Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath), "网络直链", new List<string> { url }, null);
+            return new ParsedPost("web", url, url, cleanName, "网络直链", new List<string> { url }, null);
         }
-        string html = await FetchTextAsync(url, url, cookie, ct);
-        return ExtractFromHtml("web", url, url, html);
+        // 2. Direct video URL (.mp4 / .mov / .webm / .m4v / .m3u8)
+        if (Regex.IsMatch(url, @"\.(mp4|mov|webm|mkv|m4v|m3u8)(\?|$)", RegexOptions.IgnoreCase)) {
+            return new ParsedPost("web", url, url, cleanName, "视频直链", new List<string>(), url);
+        }
+        // 3. Probe Content-Type via HEAD/GET headers in case URL has no extension (e.g. CDN video/image link)
+        using (var http = CreateClient(true)) {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrEmpty(cookie)) req.Headers.TryAddWithoutValidation("Cookie", cookie);
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            string mediaType = resp.Content.Headers.ContentType?.MediaType?.ToLowerInvariant() ?? "";
+            string finalUrl = resp.RequestMessage?.RequestUri?.AbsoluteUri ?? url;
+            if (mediaType.StartsWith("video/") || mediaType.Contains("mpegurl")) {
+                return new ParsedPost("web", finalUrl, finalUrl, cleanName, "视频直链", new List<string>(), finalUrl);
+            }
+            if (mediaType.StartsWith("image/")) {
+                return new ParsedPost("web", finalUrl, finalUrl, cleanName, "网络直链", new List<string> { finalUrl }, null);
+            }
+            string html = await resp.Content.ReadAsStringAsync(ct);
+            return ExtractFromHtml("web", finalUrl, finalUrl, html);
+        }
     }
 
     static ParsedPost ExtractFromHtml(string platform, string url, string referer, string html) {
@@ -621,13 +917,44 @@ sealed class VaultHost : IDisposable {
             title = Regex.Match(html, @"<title[^>]*>([^<]+)</title>", RegexOptions.IgnoreCase).Groups[1].Value.Trim();
         if (string.IsNullOrWhiteSpace(title)) title = PlatformLabel(platform) + "灵感";
         string author = Regex.Match(html, @"<meta[^>]+name=""author""[^>]+content=""([^""]+)""", RegexOptions.IgnoreCase).Groups[1].Value;
-        if (string.IsNullOrWhiteSpace(author)) author = PlatformLabel(platform) + "作者";
-        var imgs = new List<string>();
-        foreach (Match m in Regex.Matches(html, @"<meta[^>]+property=""og:image""[^>]+content=""([^""]+)""", RegexOptions.IgnoreCase)) {
-            string u = WebUtility.HtmlDecode(m.Groups[1].Value);
-            if (!string.IsNullOrWhiteSpace(u)) imgs.Add(u.StartsWith("//") ? "https:" + u : u);
+        if (string.IsNullOrWhiteSpace(author)) {
+            try { author = new Uri(url).Host.Replace("www.", ""); } catch { author = PlatformLabel(platform) + "作者"; }
         }
-        return new ParsedPost(platform, url, referer, WebUtility.HtmlDecode(title), WebUtility.HtmlDecode(author), imgs, null);
+        var imgs = new List<string>();
+        Uri? baseUri = null;
+        try { baseUri = new Uri(url); } catch { }
+        void AddImg(string raw) {
+            string u = WebUtility.HtmlDecode(raw).Trim();
+            if (string.IsNullOrWhiteSpace(u) || u.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) return;
+            if (u.StartsWith("//")) u = "https:" + u;
+            else if (!u.StartsWith("http", StringComparison.OrdinalIgnoreCase) && baseUri != null) {
+                try { u = new Uri(baseUri, u).AbsoluteUri; } catch { return; }
+            }
+            string low = u.ToLowerInvariant();
+            if (low.EndsWith(".svg") || low.EndsWith(".ico") || low.Contains("favicon") || low.Contains("logo") || low.Contains("avatar") || low.Contains("emoji")) return;
+            if (!imgs.Contains(u)) imgs.Add(u);
+        }
+
+        foreach (Match m in Regex.Matches(html, @"<meta[^>]+property=""og:image""[^>]+content=""([^""]+)""", RegexOptions.IgnoreCase))
+            AddImg(m.Groups[1].Value);
+        foreach (Match m in Regex.Matches(html, @"<img[^>]+(?:data-src|data-original|src)=""([^""]+)""", RegexOptions.IgnoreCase)) {
+            AddImg(m.Groups[1].Value);
+            if (imgs.Count >= 18) break;
+        }
+
+        string? videoUrl = null;
+        var vm = Regex.Match(html, @"<meta[^>]+property=""og:video(?::url|:secure_url)?""[^>]+content=""([^""]+)""", RegexOptions.IgnoreCase);
+        if (vm.Success) videoUrl = WebUtility.HtmlDecode(vm.Groups[1].Value);
+        if (string.IsNullOrWhiteSpace(videoUrl)) {
+            var vtag = Regex.Match(html, @"<(?:video|source)[^>]+src=""([^""]+\.(?:mp4|webm|mov|m3u8)[^""]*)""", RegexOptions.IgnoreCase);
+            if (vtag.Success) {
+                string raw = WebUtility.HtmlDecode(vtag.Groups[1].Value);
+                if (raw.StartsWith("//")) videoUrl = "https:" + raw;
+                else if (raw.StartsWith("http", StringComparison.OrdinalIgnoreCase)) videoUrl = raw;
+                else if (baseUri != null) try { videoUrl = new Uri(baseUri, raw).AbsoluteUri; } catch { }
+            }
+        }
+        return new ParsedPost(platform, url, referer, WebUtility.HtmlDecode(title), WebUtility.HtmlDecode(author), imgs, videoUrl);
     }
 
     async Task<(byte[] bytes, string ext)> DownloadBytesAsync(string url, string referer, string cookie, CancellationToken ct) {

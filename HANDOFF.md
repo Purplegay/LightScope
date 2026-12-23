@@ -2,6 +2,14 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.38.1 单独视频直链解析 + 网页/视频候选图勾选入库（分支 `feat/inspiration-vault`）
+
+**当前结论**　1.38.1 已更新到 `feat/inspiration-vault` 分支。在 1.38.0 灵感收藏夹基础上升级为两步式「解析预览 → 勾选选图 → 确认收录」体验，并补齐单独视频直链与通用网页多图抓取：
+1. **单独视频直链 & 通用网页增强（`desktop/VaultHost.cs`）**：直接识别 `.mp4/.mov/.webm/.mkv/.m4v/.m3u8` 直链以及响应头为 `video/*` / `image/*` 的无后缀 CDN 链接；普通网页同步抽取 `og:image`、页面 `<img>`（过滤 svg/icon/avatar，最多 18 张）及 `<video>/<source>` 内嵌视频流；`.m3u8` 直接交由 `ffmpeg` 提取关键帧。
+2. **两步式候选图 / 视频关键帧勾选入库（`POST /api/vault/preview-url`、`preview-local`、`commit-preview`、`GET /api/vault/staging/<token>/<file>`、`shared/vault.js`）**：无论是小红书/B站/抖音、单独视频链接、普通网页还是本地视频，均先在预览区展示所有候选图与视频关键帧，支持单击卡片勾选/取消、全选/反选/全不选、自定义标题/作者/合集，点「确认收录已选」仅入库勾选帧并自动清理未选临时文件。
+
+---
+
 ## 接手先读 · 1.38.0 灵感收藏夹（分支 `feat/inspiration-vault`）
 
 **当前结论**　已在独立分支 `feat/inspiration-vault` 实现 **LightScope 1.38.0 灵感收藏夹（Inspiration Vault）**，用于小红书、B站、抖音图文/视频的摄影审美积累与多维归类：

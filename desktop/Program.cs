@@ -254,6 +254,19 @@ sealed class Share:IDisposable {
                         return;
                     }
                 }
+                if(method=="GET"&&sub.StartsWith("staging/",StringComparison.Ordinal)){
+                    var sp=sub["staging/".Length..].Split('/',2);
+                    string? sf=sp.Length==2?vault.ResolveStagingFile(sp[0],sp[1]):null;
+                    if(sf!=null){
+                        var fi=new FileInfo(sf);
+                        timeout.CancelAfter(TimeSpan.FromMinutes(1));
+                        string response="HTTP/1.1 200 OK\r\nContent-Type: "+MimeType(sf)+"\r\nContent-Length: "+fi.Length+"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
+                        using var fs=File.OpenRead(sf);
+                        await fs.CopyToAsync(stream,65536,timeout.Token);
+                        return;
+                    }
+                }
                 if(method=="POST"){
                     int cl=0;
                     foreach(var line in request.Split("\r\n"))
@@ -271,6 +284,9 @@ sealed class Share:IDisposable {
                         }
                         var (st,respBody)=sub switch{
                             "cookies"=>await vault.SaveCookiesAsync(reqBody,timeout.Token),
+                            "preview-url"=>await vault.PreviewUrlAsync(reqBody,timeout.Token),
+                            "preview-local"=>await vault.PreviewLocalAsync(reqBody,timeout.Token),
+                            "commit-preview"=>await vault.CommitPreviewAsync(reqBody,timeout.Token),
                             "ingest-url"=>await vault.IngestUrlAsync(reqBody,timeout.Token),
                             "ingest-local"=>await vault.IngestLocalAsync(reqBody,timeout.Token),
                             "update-analysis"=>await vault.UpdateAnalysisAsync(reqBody,timeout.Token),

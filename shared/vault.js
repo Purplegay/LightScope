@@ -35,7 +35,8 @@ const inspirationVault = (() => {
     search: '',
     busy: false,
     showCookies: false,
-    statusText: ''
+    statusText: '',
+    preview: null // { token, platform, title, author, sourceUrl, warning, candidates, selected: Set }
   };
   let dialogEl = null;
 
@@ -45,6 +46,7 @@ const inspirationVault = (() => {
   }
   function available() { return !!apiBase(); }
   function mediaUrl(file) { return apiBase() ? apiBase() + 'media/' + encodeURIComponent(file) : ''; }
+  function stagingUrl(token, file) { return apiBase() ? apiBase() + 'staging/' + encodeURIComponent(token) + '/' + encodeURIComponent(file) : ''; }
 
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
@@ -217,24 +219,33 @@ const inspirationVault = (() => {
 
   async function ingestUrl() {
     const inp = dialogEl.querySelector('#vaultUrlInput');
-    const colSel = dialogEl.querySelector('#vaultColSelect');
     const url = (inp?.value || '').trim();
-    if (!url) { toast('请先粘贴小红书 / B站 / 抖音链接或分享口令'); return; }
+    if (!url) { toast('请先粘贴小红书 / B站 / 抖音 / 视频直链或网页链接'); return; }
     state.busy = true;
-    state.statusText = '正在解析链接并提取高清图 / 视频关键帧…';
+    state.statusText = '正在解析链接并提取候选图片 / 视频关键帧…';
     render();
     try {
-      const r = await fetch(apiBase() + 'ingest-url', {
+      const r = await fetch(apiBase() + 'preview-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, collection: colSel?.value || '', maxFrames: 6 })
+        body: JSON.stringify({ url, maxFrames: 8 })
       });
       const res = await r.json();
       if (!r.ok || !res.ok) throw Error(res.error || '解析失败');
       if (inp) inp.value = '';
-      state.statusText = `已收录「${res.title}」(${res.added} 张)` + (res.warning ? ` · ${res.warning}` : '');
-      await loadList();
-      toast(`已收藏 ${res.added} 张灵感素材`);
+      const cands = res.candidates || [];
+      state.preview = {
+        token: res.token,
+        platform: res.platform || 'web',
+        title: res.title || '网络灵感',
+        author: res.author || '未知作者',
+        sourceUrl: res.sourceUrl || '',
+        warning: res.warning || '',
+        candidates: cands,
+        selected: new Set(cands.map(c => c.file))
+      };
+      state.statusText = `已提取 ${cands.length} 张候选素材，请勾选要保留的图/帧后点「确认收录」` + (res.warning ? ` · ${res.warning}` : '');
+      toast(`解析完成：共 ${cands.length} 张，请勾选收藏`);
     } catch (e) {
       state.statusText = '解析提示：' + e.message;
       toast(e.message);
@@ -246,10 +257,9 @@ const inspirationVault = (() => {
 
   async function ingestLocalFiles(fileList) {
     if (!fileList || !fileList.length) return;
-    const colSel = dialogEl?.querySelector('#vaultColSelect');
     const authorInp = dialogEl?.querySelector('#vaultAuthorInput');
     state.busy = true;
-    state.statusText = `正在导入 ${fileList.length} 个本地文件（视频将自动提取关键帧）…`;
+    state.statusText = `正在提取 ${fileList.length} 个本地文件（视频将自动抽取关键帧供勾选）…`;
     if (dialogEl?.open) render();
     try {
       const files = [];
@@ -263,28 +273,79 @@ const inspirationVault = (() => {
         files.push({ name: f.name, dataUrl });
       }
       const title = fileList.length === 1 ? fileList[0].name.replace(/\.[^.]+$/, '') : `${fileList[0].name.replace(/\.[^.]+$/, '')} 等 ${fileList.length} 项`;
-      const r = await fetch(apiBase() + 'ingest-local', {
+      const r = await fetch(apiBase() + 'preview-local', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title,
           author: (authorInp?.value || '').trim() || '本地收藏',
-          platform: 'local',
-          collection: colSel?.value || '',
+          maxFrames: 8,
           files
         })
       });
       const res = await r.json();
       if (!r.ok || !res.ok) throw Error(res.error || '导入失败');
-      state.statusText = `已收入 ${res.added} 张素材，正在自动归类光比与调色…`;
-      await loadList();
-      toast(`已收藏 ${res.added} 张灵感素材`);
+      const cands = res.candidates || [];
+      state.preview = {
+        token: res.token,
+        platform: 'local',
+        title: res.title || title,
+        author: res.author || '本地收藏',
+        sourceUrl: '',
+        warning: '',
+        candidates: cands,
+        selected: new Set(cands.map(c => c.file))
+      };
+      state.statusText = `已提取 ${cands.length} 张候选图/关键帧，请勾选后确认收录`;
+      toast(`已提取 ${cands.length} 张候选图，请勾选`);
     } catch (e) {
       state.statusText = '导入失败：' + e.message;
       toast(e.message);
     } finally {
       state.busy = false;
       if (dialogEl?.open) render();
+    }
+  }
+
+  async function commitPreview(cancel = false) {
+    const pv = state.preview;
+    if (!pv) return;
+    const titleEl = dialogEl?.querySelector('#pvTitle');
+    const authorEl = dialogEl?.querySelector('#pvAuthor');
+    const colEl = dialogEl?.querySelector('#pvCol');
+    if (titleEl) pv.title = titleEl.value.trim() || pv.title;
+    if (authorEl) pv.author = authorEl.value.trim() || pv.author;
+    if (!cancel && pv.selected.size === 0) { toast('请至少勾选一张图片或视频关键帧'); return; }
+    state.busy = true;
+    render();
+    try {
+      const r = await fetch(apiBase() + 'commit-preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token: pv.token,
+          cancel,
+          title: pv.title,
+          author: pv.author,
+          collection: colEl?.value || '',
+          selected: [...pv.selected]
+        })
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '操作失败');
+      state.preview = null;
+      if (cancel) {
+        state.statusText = '已取消本次预览并清理临时文件';
+      } else {
+        state.statusText = `已收录「${res.title}」共 ${res.added} 张，正在自动归类光比与调色…`;
+        await loadList();
+        toast(`已收录 ${res.added} 张灵感素材`);
+      }
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      state.busy = false;
+      render();
     }
   }
 
@@ -576,15 +637,48 @@ const inspirationVault = (() => {
       }).join('')}</div>`;
     }
 
+    // 解析预览勾选面板（小红书/B站/抖音/单独视频直链/网页多图通用）
+    const pv = state.preview;
+    const previewHtml = pv ? `
+      <div class="v-preview-panel">
+        <div class="v-pv-head">
+          <div class="v-pv-meta">
+            <span class="v-plat p-${esc(pv.platform)}">${esc(PLAT_LABELS[pv.platform] || pv.platform)}</span>
+            <input id="pvTitle" type="text" value="${esc(pv.title)}" placeholder="标题">
+            <input id="pvAuthor" type="text" value="${esc(pv.author)}" placeholder="作者">
+            <select id="pvCol">
+              <option value="">默认不分组</option>
+              ${state.collections.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="v-pv-ops">
+            <button type="button" data-vact="pvAll">全选</button>
+            <button type="button" data-vact="pvInvert">反选</button>
+            <button type="button" data-vact="pvNone">全不选</button>
+            <button type="button" class="main" data-vact="pvCommit" ${state.busy ? 'disabled' : ''}>确认收录已选 (${pv.selected.size}/${pv.candidates.length})</button>
+            <button type="button" data-vact="pvCancel" ${state.busy ? 'disabled' : ''}>取消</button>
+          </div>
+        </div>
+        ${pv.warning ? `<div class="v-pv-warn">${esc(pv.warning)}</div>` : ''}
+        <div class="v-pv-grid">
+          ${pv.candidates.map(c => {
+            const checked = pv.selected.has(c.file);
+            return `
+              <div class="v-pv-card${checked ? ' sel' : ''}" data-vact="pvToggle" data-val="${esc(c.file)}">
+                <img src="${stagingUrl(pv.token, c.file)}" alt="${esc(c.label)}">
+                <span class="v-pv-check">${checked ? '✓' : ''}</span>
+                <span class="v-pv-lbl">${esc(c.label)}</span>
+              </div>`;
+          }).join('')}
+        </div>
+      </div>
+    ` : '';
+
     body.innerHTML = `
       <div class="v-top">
         <div class="v-ingest-row">
-          <input id="vaultUrlInput" type="text" placeholder="粘贴小红书 / B站 / 抖音分享链接或整段分享口令（视频自动提取高光关键帧）…" ${state.busy ? 'disabled' : ''}>
-          <select id="vaultColSelect" title="归入合集">
-            <option value="">默认不分组</option>
-            ${state.collections.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
-          </select>
-          <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析收藏'}</button>
+          <input id="vaultUrlInput" type="text" placeholder="粘贴小红书 / B站 / 抖音 / 单独视频直链(.mp4/.m3u8)或任意网页链接（解析后自由勾选）…" ${state.busy ? 'disabled' : ''}>
+          <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析选图'}</button>
           <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
           <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
           <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
@@ -598,7 +692,7 @@ const inspirationVault = (() => {
       </div>
       <div class="v-main">
         ${sidebarHtml}
-        <section class="v-content">${gridHtml}</section>
+        <section class="v-content">${previewHtml}${gridHtml}</section>
       </div>
     `;
 
@@ -635,6 +729,27 @@ const inspirationVault = (() => {
       else if (act === 'groupToRef') { const grp = state.items.filter(x => x.groupId === val); if (grp.length) sendToStudio(grp, true); }
       else if (act === 'delItem') deleteTarget({ id: val });
       else if (act === 'delGroup') deleteTarget({ groupId: val });
+      else if (act === 'pvToggle' && state.preview) {
+        const s = state.preview.selected;
+        if (s.has(val)) s.delete(val); else s.add(val);
+        render();
+      }
+      else if (act === 'pvAll' && state.preview) {
+        state.preview.selected = new Set(state.preview.candidates.map(c => c.file));
+        render();
+      }
+      else if (act === 'pvNone' && state.preview) {
+        state.preview.selected = new Set();
+        render();
+      }
+      else if (act === 'pvInvert' && state.preview) {
+        const next = new Set();
+        for (const c of state.preview.candidates) if (!state.preview.selected.has(c.file)) next.add(c.file);
+        state.preview.selected = next;
+        render();
+      }
+      else if (act === 'pvCommit') commitPreview(false);
+      else if (act === 'pvCancel') commitPreview(true);
     });
   }
 
