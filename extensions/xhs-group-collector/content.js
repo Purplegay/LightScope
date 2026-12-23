@@ -3,72 +3,127 @@
   if (window.__lsXhsPanelMounted) return;
   window.__lsXhsPanelMounted = true;
 
-  const discovered = new Map(); // key -> { url, title, author }
+  const discovered = new Map(); // key -> { url, title, author, cover }
   const sentKeys = new Set();
   let autoWatch = false;
   let connected = false;
   let autoTimer = null;
 
-  function noteKey(url) {
-    const m = String(url).match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
-    return m ? 'xhs:' + m[1].toLowerCase() : String(url).trim();
+  function noteKey(url, cover = '') {
+    const m = String(url || '').match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
+    if (m) return 'xhs:' + m[1].toLowerCase();
+    if (url && /^https?:\/\//i.test(url)) return url.trim();
+    return cover ? 'cover:' + cover.split('?')[0] : '';
   }
 
   function recordNote(item) {
-    if (!item?.url) return false;
-    const k = noteKey(item.url);
+    const url = (item?.url || item?.cover || '').trim();
+    const cover = (item?.cover || '').trim();
+    if (!url) return false;
+    const k = noteKey(url, cover);
+    if (!k) return false;
     const prev = discovered.get(k);
-    // 优先保留带 xsec_token 与标题/作者的更完整记录
-    const betterUrl = (!prev || (!prev.url.includes('xsec_token') && item.url.includes('xsec_token'))) ? item.url : prev.url;
+    const hasToken = u => String(u || '').includes('xsec_token');
+    const isNoteUrl = u => /xiaohongshu\.com\/(explore|discovery\/item)\/[a-f0-9]{24}/i.test(String(u || ''));
+    let betterUrl = prev?.url || url;
+    if (!prev) betterUrl = url;
+    else if (!hasToken(prev.url) && hasToken(url)) betterUrl = url;
+    else if (!isNoteUrl(prev.url) && isNoteUrl(url)) betterUrl = url;
+
     const merged = {
       url: betterUrl,
       title: item.title || prev?.title || '',
-      author: item.author || prev?.author || ''
+      author: item.author || prev?.author || '',
+      cover: cover || prev?.cover || ''
     };
     const isNew = !prev;
     discovered.set(k, merged);
     return isNew;
   }
 
+  // 按右侧聊天窗口顶部的几何位置精准识别当前群聊名（如“学习群”），避开左侧会话列表
   function detectGroupName() {
-    // 读取小红书消息页右侧聊天顶部群聊名称（如“学习群”）
-    const sels = [
-      '[class*="chat-header"] [class*="name"]',
-      '[class*="chat-header"] [class*="title"]',
-      '[class*="conversation-header"] [class*="name"]',
-      '[class*="header"] [class*="group-name"]',
-      '[class*="im-chat"] header',
-      '[class*="chat"] [class*="title"]'
-    ];
-    for (const s of sels) {
-      const el = document.querySelector(s);
-      const t = (el?.textContent || '').trim().split('\n')[0].trim();
-      if (t && t.length <= 32 && t !== '消息' && t !== '小红书') return t;
+    const minX = window.innerWidth * 0.26;
+    const badNames = new Set(['消息', '小红书', '通知', '首页', '发现', '发布', '我', '直播', 'RED', '点点']);
+    // 1. 优先在右侧聊天窗口顶部栏（y <= 110px）寻找最靠左的短标题文本
+    const candidates = [];
+    const els = document.querySelectorAll('header, [class*="header"], [class*="title"], [class*="name"], span, div, h1, h2, h3');
+    for (const el of els) {
+      if (el.children.length > 2) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.left < minX || rect.top < 0 || rect.top > 110 || rect.height < 14 || rect.height > 56 || rect.width < 16) continue;
+      if (el.closest('#ls-xhs-collector')) continue;
+      const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (!t || t.length > 32 || badNames.has(t) || /^\d{1,2}:\d{2}$/.test(t)) continue;
+      candidates.push({ t, x: rect.left, y: rect.top, fs: parseFloat(getComputedStyle(el).fontSize) || 14 });
     }
+    if (candidates.length) {
+      candidates.sort((a, b) => (a.y - b.y) || (a.x - b.x) || (b.fs - a.fs));
+      return candidates[0].t;
+    }
+    // 2. 兜底：左侧会话列表中当前高亮/选中的会话名
+    const active = document.querySelector('[class*="active"] [class*="name"], [class*="selected"] [class*="name"]');
+    const at = (active?.textContent || '').trim().split('\n')[0].trim();
+    if (at && at.length <= 32 && !badNames.has(at)) return at;
     return '小红书群聊';
   }
 
   function scanDom() {
     let added = 0;
+    // 通知 MAIN world 扫描当前群聊卡片的 Vue3 组件数据
+    window.postMessage({ source: 'lightscope-xhs-scan' }, '*');
+
     // 1. 扫描所有带笔记链接的 <a>
     document.querySelectorAll('a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="xhslink.com"]').forEach(a => {
       const href = a.href || a.getAttribute('href') || '';
       if (!href) return;
       const full = href.startsWith('http') ? href : new URL(href, location.origin).href;
+      const img = a.querySelector('img[src*="xhscdn.com"]');
       const title = (a.innerText || a.getAttribute('title') || '').trim().split('\n')[0].slice(0, 80);
-      if (recordNote({ url: full, title, author: '' })) added++;
+      if (recordNote({ url: full, title, author: '', cover: img?.src || '' })) added++;
     });
-    // 2. 扫描聊天文本里直接粘贴的链接
+
+    // 2. 扫描右侧聊天区的笔记卡片 DOM（大图 + 标题 + 作者），作为无 <a> 标签时的兜底
+    const minX = window.innerWidth * 0.28;
+    document.querySelectorAll('img[src*="xhscdn.com"]').forEach(img => {
+      if (!img.src || /avatar|picasso-static\/fe-platform/i.test(img.src)) return;
+      const rect = img.getBoundingClientRect();
+      if (rect.left < minX || rect.width < 110 || rect.height < 110) return;
+      // 向上找卡片容器（宽度 <= 360px 且包含文字标题）
+      let card = img.parentElement;
+      for (let i = 0; i < 5 && card; i++) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width <= 380 && cr.height >= rect.height + 24 && (card.innerText || '').trim().length >= 2) break;
+        card = card.parentElement;
+      }
+      if (!card) return;
+      const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+      const title = (lines[0] || '').slice(0, 80);
+      const author = (lines[1] || '').slice(0, 40);
+      if (!title) return;
+      // 如果已有同封面的精确 note_id 条目则仅补全标题/作者，不重复新增
+      for (const v of discovered.values()) {
+        if (v.cover && v.cover.split('?')[0] === img.src.split('?')[0]) {
+          if (!v.title) v.title = title;
+          if (!v.author) v.author = author;
+          return;
+        }
+      }
+      if (recordNote({ url: img.src, title, author, cover: img.src })) added++;
+    });
+
+    // 3. 扫描聊天文本里直接粘贴的链接
     const text = document.body?.innerText || '';
     const matches = text.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>，。！？）\]]*|xhslink\.com\/[^\s"'<>，。！？）\]]+)/gi) || [];
     for (const u of matches) {
-      if (recordNote({ url: u, title: '', author: '' })) added++;
+      if (recordNote({ url: u, title: '', author: '', cover: '' })) added++;
     }
-    // 3. 当前若正好打开某篇笔记详情页，也纳入候选
+
+    // 4. 当前若正好打开某篇笔记详情页，也纳入候选
     if (/\/(explore|discovery\/item)\/[a-f0-9]{24}/i.test(location.href)) {
       const title = (document.querySelector('#detail-title, .title')?.textContent || document.title || '').replace(/\s*-\s*小红书$/, '').trim();
       const author = (document.querySelector('.author-wrapper .username, .username')?.textContent || '').trim();
-      if (recordNote({ url: location.href, title, author })) added++;
+      if (recordNote({ url: location.href, title, author, cover: '' })) added++;
     }
     return added;
   }
@@ -77,6 +132,16 @@
     if (e.source !== window || e.data?.source !== 'lightscope-xhs-hook') return;
     let changed = false;
     for (const n of e.data.notes || []) {
+      // 如果此前已用封面图兜底收录，升级为正式 note_id + xsec_token 链接
+      if (n.cover) {
+        const ck = 'cover:' + n.cover.split('?')[0];
+        if (discovered.has(ck)) {
+          const old = discovered.get(ck);
+          discovered.delete(ck);
+          n.title = n.title || old.title;
+          n.author = n.author || old.author;
+        }
+      }
       if (recordNote(n)) changed = true;
     }
     updatePanel();
@@ -95,13 +160,15 @@
 
   async function pushNotes(onlyUnsent = false) {
     scanDom();
+    // 等待 MAIN world 的 Vue 扫描回传（约 80ms）
+    await new Promise(r => setTimeout(r, 120));
     const list = [];
     for (const [k, item] of discovered.entries()) {
       if (onlyUnsent && sentKeys.has(k)) continue;
       list.push({ k, ...item });
     }
     if (!list.length) {
-      setNote(onlyUnsent ? '暂无新分享的笔记' : '当前页面暂未识别到笔记链接，可点开群聊或上下滚动加载卡片');
+      setNote(onlyUnsent ? '暂无新分享的笔记' : '当前页面暂未识别到笔记卡片，可点开群聊或上下滚动加载');
       return;
     }
     const group = detectGroupName();
@@ -109,7 +176,7 @@
     const res = await sendMsg({
       type: 'collect',
       collection: group,
-      items: list.map(({ url, title, author }) => ({ url, title, author }))
+      items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover }))
     });
     if (res.ok) {
       connected = true;
@@ -130,7 +197,7 @@
   // 右下角轻量悬浮面板
   const box = document.createElement('div');
   box.id = 'ls-xhs-collector';
-  box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:264px';
+  box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:270px';
   box.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
       <strong style="font-size:13px">★ LightScope 群聊收藏</strong>

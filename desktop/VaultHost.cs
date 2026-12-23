@@ -801,6 +801,10 @@ sealed partial class VaultHost : IDisposable {
         string html = await FetchTextAsync(finalUrl, "https://www.xiaohongshu.com/", cookie, ct);
         if (html.Contains("captcha", StringComparison.OrdinalIgnoreCase) && !html.Contains("__INITIAL_STATE__"))
             throw new InvalidOperationException("小红书返回了安全校验页面，请先在「平台登录态」粘贴已登录的浏览器 Cookie 后重试。");
+        if (html.Contains("你访问的页面不见了", StringComparison.Ordinal)
+            || html.Contains("当前笔记暂时无法浏览", StringComparison.Ordinal)
+            || html.Contains("该笔记已删除", StringComparison.Ordinal))
+            throw new InvalidOperationException("小红书返回「你访问的页面不见了」（缺少有效 xsec_token、非笔记 ID 或笔记已失效）。");
 
         string title = "小红书笔记", author = "小红书作者";
         var imgs = new List<string>();

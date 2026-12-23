@@ -1,4 +1,4 @@
-// MAIN world 旁路监听：只读小红书网页版已拉取的群聊消息 JSON，不发起额外请求，零风控。
+// MAIN world 旁路监听：只读小红书网页版已拉取的群聊消息 JSON、WebSocket 与 Vue3 组件树，不发起额外请求，零风控。
 (() => {
   if (window.__lsXhsHooked) return;
   window.__lsXhsHooked = true;
@@ -8,40 +8,89 @@
     window.postMessage({ source: 'lightscope-xhs-hook', notes }, '*');
   }
 
-  function scanObject(obj, out, depth = 0) {
-    if (!obj || typeof obj !== 'object' || depth > 8) return;
+  function isHex24(v) {
+    return typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+  }
+
+  function pickCover(obj) {
+    const candidates = [
+      obj.cover?.url_default, obj.cover?.urlDefault, obj.cover?.url, obj.cover?.info_list?.[0]?.url,
+      obj.image_list?.[0]?.url_default, obj.image_list?.[0]?.urlDefault, obj.image_list?.[0]?.url,
+      obj.imageList?.[0]?.urlDefault, obj.imageList?.[0]?.url,
+      obj.cover_url, obj.coverUrl, obj.img, obj.image, obj.pic, obj.thumb
+    ];
+    for (const u of candidates) {
+      if (typeof u === 'string' && /^https?:\/\/.+xhscdn\.com/i.test(u) && !/avatar|picasso-static\/fe-platform/i.test(u)) {
+        return u;
+      }
+    }
+    return '';
+  }
+
+  function scanObject(obj, out, depth = 0, seen = new WeakSet()) {
+    if (!obj || typeof obj !== 'object' || depth > 9) return;
+    if (seen.has(obj)) return;
+    seen.add(obj);
+
     if (Array.isArray(obj)) {
-      for (let i = 0; i < obj.length; i++) scanObject(obj[i], out, depth + 1);
+      for (let i = 0; i < obj.length && i < 120; i++) scanObject(obj[i], out, depth + 1, seen);
       return;
     }
-    const id = obj.note_id || obj.noteId || obj.id;
+
+    // 严格区分真正的笔记对象，绝不把群 ID / 用户 ID 的通用 obj.id 当作 note_id
+    const explicitId = obj.note_id || obj.noteId;
     const token = obj.xsec_token || obj.xsecToken || '';
-    if (typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)) {
-      const title = obj.title || obj.display_title || obj.desc || obj.note_title || '';
-      const author = obj.user?.nickname || obj.author?.nickname || obj.nickname || obj.author_name || '';
+    const hasNoteShape = !!(
+      explicitId ||
+      token ||
+      obj.note_card || obj.noteCard ||
+      obj.image_list || obj.imageList ||
+      obj.display_title || obj.note_title ||
+      (obj.cover && (obj.title || obj.desc || obj.type === 'normal' || obj.type === 'video'))
+    );
+    const id = isHex24(explicitId) ? explicitId : (hasNoteShape && isHex24(obj.id) ? obj.id : '');
+
+    if (id) {
+      const title = obj.title || obj.display_title || obj.note_title || obj.desc || '';
+      const author = obj.user?.nickname || obj.author?.nickname || obj.user_info?.nickname || obj.nickname || obj.author_name || '';
+      const cover = pickCover(obj);
       const url = token
         ? `https://www.xiaohongshu.com/explore/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_chat`
         : `https://www.xiaohongshu.com/explore/${id}`;
-      out.push({ id: id.toLowerCase(), url, title: String(title || '').slice(0, 80), author: String(author || '').slice(0, 40) });
+      // 如果既没有 xsec_token 也没有标题和封面，跳过（大概率是残缺引用）
+      if (token || cover || title) {
+        out.push({
+          id: id.toLowerCase(),
+          url,
+          title: String(title || '').slice(0, 80),
+          author: String(author || '').slice(0, 40),
+          cover
+        });
+      }
     }
-    for (const key of Object.keys(obj)) {
-      const val = obj[key];
-      if (typeof val === 'string' && val.length > 20 && val.length < 40000 && (val.includes('note_id') || val.includes('noteId') || val.includes('xiaohongshu.com/explore/'))) {
-        try {
-          const parsed = JSON.parse(val);
-          scanObject(parsed, out, depth + 1);
-        } catch {
+
+    let keys;
+    try { keys = Object.keys(obj); } catch { return; }
+    for (let i = 0; i < keys.length && i < 80; i++) {
+      const key = keys[i];
+      if (key.startsWith('_') || key === 'parent' || key === 'root' || key === 'vnode' || key === 'el' || key === 'subTree') continue;
+      let val;
+      try { val = obj[key]; } catch { continue; }
+      if (typeof val === 'string' && val.length > 18 && val.length < 60000) {
+        if ((val[0] === '{' || val[0] === '[') && (val.includes('note_id') || val.includes('noteId') || val.includes('xsec_token') || val.includes('xhscdn'))) {
+          try { scanObject(JSON.parse(val), out, depth + 1, seen); } catch {}
+        } else if (val.includes('xiaohongshu.com/explore/') || val.includes('xiaohongshu.com/discovery/item/') || val.includes('xhslink.com/')) {
           const m = val.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>]*|xhslink\.com\/[^\s"'<>]+)/gi);
-          if (m) for (const u of m) out.push({ id: u, url: u, title: '', author: '' });
+          if (m) for (const u of m) out.push({ id: u, url: u, title: '', author: '', cover: '' });
         }
       } else if (val && typeof val === 'object') {
-        scanObject(val, out, depth + 1);
+        scanObject(val, out, depth + 1, seen);
       }
     }
   }
 
   function inspectText(text) {
-    if (!text || text.length < 24 || (!text.includes('note') && !text.includes('explore') && !text.includes('xhslink'))) return;
+    if (!text || text.length < 24 || (!text.includes('note_id') && !text.includes('noteId') && !text.includes('xsec_token') && !text.includes('explore/'))) return;
     try {
       const data = JSON.parse(text);
       const found = [];
@@ -50,27 +99,77 @@
     } catch {}
   }
 
+  // 扫描右侧聊天窗口已渲染的 Vue 3 组件实例，直接提取群聊卡片的 note_id / xsec_token / cover
+  function scanVueCards() {
+    const found = [];
+    const visitedComp = new WeakSet();
+    const minX = window.innerWidth * 0.25;
+    const imgs = document.querySelectorAll('img[src*="xhscdn.com"]');
+    for (const img of imgs) {
+      const rect = img.getBoundingClientRect();
+      if (rect.left < minX || rect.width < 90 || rect.height < 90) continue;
+      let el = img;
+      for (let up = 0; up < 8 && el; up++, el = el.parentElement) {
+        const comp = el.__vueParentComponent;
+        if (comp && !visitedComp.has(comp)) {
+          visitedComp.add(comp);
+          const before = found.length;
+          if (comp.props) scanObject(comp.props, found, 0);
+          if (comp.setupState) scanObject(comp.setupState, found, 0);
+          if (comp.data) scanObject(comp.data, found, 0);
+          // 补齐封面图
+          if (found.length > before) {
+            for (let k = before; k < found.length; k++) {
+              if (!found[k].cover && img.src && !/avatar/i.test(img.src)) found[k].cover = img.src;
+            }
+          }
+        }
+      }
+    }
+    emitNotes(found);
+  }
+
+  window.addEventListener('message', e => {
+    if (e.source === window && e.data?.source === 'lightscope-xhs-scan') {
+      scanVueCards();
+    }
+  });
+
+  // 1. Fetch 旁路
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (...args) {
       const resp = await origFetch.apply(this, args);
       try {
         const ct = resp.headers?.get('content-type') || '';
-        if (ct.includes('json')) {
-          resp.clone().text().then(inspectText).catch(() => {});
-        }
+        if (ct.includes('json')) resp.clone().text().then(inspectText).catch(() => {});
       } catch {}
       return resp;
     };
   }
 
+  // 2. XHR 旁路
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
     this.addEventListener('load', () => {
-      try {
-        if (this.responseType === '' || this.responseType === 'text') inspectText(this.responseText);
-      } catch {}
+      try { if (this.responseType === '' || this.responseType === 'text') inspectText(this.responseText); } catch {}
     });
     return origSend.apply(this, args);
   };
+
+  // 3. WebSocket 只读旁路（捕获群聊实时推送的新消息）
+  const OrigWS = window.WebSocket;
+  if (typeof OrigWS === 'function') {
+    window.WebSocket = function (...args) {
+      const ws = new OrigWS(...args);
+      ws.addEventListener('message', ev => {
+        try {
+          if (typeof ev.data === 'string') inspectText(ev.data);
+        } catch {}
+      });
+      return ws;
+    };
+    window.WebSocket.prototype = OrigWS.prototype;
+    Object.assign(window.WebSocket, OrigWS);
+  }
 })();

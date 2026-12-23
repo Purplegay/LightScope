@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         LightScope 小红书群聊自动收藏助手
 // @namespace    https://github.com/Purplegay/LightScope
-// @version      1.0.0
-// @description  离线读取小红书网页版群聊分享的笔记网址，自动去重推送至本机 LightScope（127.0.0.1:47892）灵感收藏夹。
+// @version      1.1.0
+// @description  离线读取小红书网页版群聊分享的笔记网址与卡片，自动去重推送至本机 LightScope（127.0.0.1:47892）灵感收藏夹。
 // @match        https://www.xiaohongshu.com/*
 // @match        https://xiaohongshu.com/*
 // @grant        GM_xmlhttpRequest
@@ -19,41 +19,46 @@
   let connected = false;
   let autoTimer = null;
 
-  function noteKey(url) {
-    const m = String(url).match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
-    return m ? 'xhs:' + m[1].toLowerCase() : String(url).trim();
+  const isHex24 = v => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+  function noteKey(url, cover = '') {
+    const m = String(url || '').match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
+    if (m) return 'xhs:' + m[1].toLowerCase();
+    return url && /^https?:\/\//i.test(url) ? url.trim() : (cover ? 'cover:' + cover.split('?')[0] : '');
   }
   function recordNote(item) {
-    if (!item?.url) return false;
-    const k = noteKey(item.url);
+    const url = (item?.url || item?.cover || '').trim(), cover = (item?.cover || '').trim();
+    if (!url) return false;
+    const k = noteKey(url, cover);
+    if (!k) return false;
     const prev = discovered.get(k);
-    const betterUrl = (!prev || (!prev.url.includes('xsec_token') && item.url.includes('xsec_token'))) ? item.url : prev.url;
-    discovered.set(k, { url: betterUrl, title: item.title || prev?.title || '', author: item.author || prev?.author || '' });
+    const betterUrl = (!prev || (!prev.url.includes('xsec_token') && url.includes('xsec_token'))) ? url : prev.url;
+    discovered.set(k, { url: betterUrl, title: item.title || prev?.title || '', author: item.author || prev?.author || '', cover: cover || prev?.cover || '' });
     return !prev;
   }
-  function scanObject(obj, depth = 0) {
-    if (!obj || typeof obj !== 'object' || depth > 8) return 0;
+  function scanObject(obj, depth = 0, seen = new WeakSet()) {
+    if (!obj || typeof obj !== 'object' || depth > 9 || seen.has(obj)) return 0;
+    seen.add(obj);
     let added = 0;
-    if (Array.isArray(obj)) { for (const x of obj) added += scanObject(x, depth + 1); return added; }
-    const id = obj.note_id || obj.noteId || obj.id;
-    const token = obj.xsec_token || obj.xsecToken || '';
-    if (typeof id === 'string' && /^[a-f0-9]{24}$/i.test(id)) {
+    if (Array.isArray(obj)) { for (let i = 0; i < obj.length && i < 120; i++) added += scanObject(obj[i], depth + 1, seen); return added; }
+    const explicitId = obj.note_id || obj.noteId, token = obj.xsec_token || obj.xsecToken || '';
+    const hasNoteShape = !!(explicitId || token || obj.note_card || obj.image_list || obj.imageList || obj.display_title);
+    const id = isHex24(explicitId) ? explicitId : (hasNoteShape && isHex24(obj.id) ? obj.id : '');
+    if (id && (token || obj.title || obj.display_title)) {
       const url = token ? `https://www.xiaohongshu.com/explore/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_chat` : `https://www.xiaohongshu.com/explore/${id}`;
-      if (recordNote({ url, title: String(obj.title || obj.display_title || obj.desc || '').slice(0, 80), author: String(obj.user?.nickname || obj.nickname || '').slice(0, 40) })) added++;
+      if (recordNote({ url, title: String(obj.title || obj.display_title || obj.desc || '').slice(0, 80), author: String(obj.user?.nickname || obj.nickname || '').slice(0, 40), cover: obj.cover?.url_default || obj.cover?.url || '' })) added++;
     }
     for (const key of Object.keys(obj)) {
+      if (key.startsWith('_')) continue;
       const v = obj[key];
-      if (typeof v === 'string' && v.length > 20 && v.length < 40000 && (v.includes('note_id') || v.includes('noteId') || v.includes('xiaohongshu.com/explore/'))) {
-        try { added += scanObject(JSON.parse(v), depth + 1); } catch {}
-      } else if (v && typeof v === 'object') added += scanObject(v, depth + 1);
+      if (typeof v === 'string' && v.length > 20 && v.length < 60000 && (v[0] === '{' || v[0] === '[') && (v.includes('note_id') || v.includes('noteId') || v.includes('xsec_token'))) {
+        try { added += scanObject(JSON.parse(v), depth + 1, seen); } catch {}
+      } else if (v && typeof v === 'object') added += scanObject(v, depth + 1, seen);
     }
     return added;
   }
   function inspectText(t) {
-    if (!t || t.length < 24 || (!t.includes('note') && !t.includes('explore'))) return;
-    try {
-      if (scanObject(JSON.parse(t), 0) > 0) { updateUi(); if (autoWatch) schedulePush(); }
-    } catch {}
+    if (!t || t.length < 24 || (!t.includes('note_id') && !t.includes('noteId') && !t.includes('xsec_token'))) return;
+    try { if (scanObject(JSON.parse(t), 0) > 0) { updateUi(); if (autoWatch) schedulePush(); } } catch {}
   }
 
   const origFetch = window.fetch;
@@ -69,6 +74,16 @@
     this.addEventListener('load', () => { try { if (!this.responseType || this.responseType === 'text') inspectText(this.responseText); } catch {} });
     return origSend.apply(this, args);
   };
+  const OrigWS = window.WebSocket;
+  if (typeof OrigWS === 'function') {
+    window.WebSocket = function (...args) {
+      const ws = new OrigWS(...args);
+      ws.addEventListener('message', ev => { try { if (typeof ev.data === 'string') inspectText(ev.data); } catch {} });
+      return ws;
+    };
+    window.WebSocket.prototype = OrigWS.prototype;
+    Object.assign(window.WebSocket, OrigWS);
+  }
 
   function gmReq(method, path, body) {
     return new Promise((resolve, reject) => {
@@ -83,17 +98,38 @@
   }
 
   function detectGroupName() {
-    for (const s of ['[class*="chat-header"] [class*="name"]', '[class*="chat-header"] [class*="title"]', '[class*="im-chat"] header']) {
-      const t = (document.querySelector(s)?.textContent || '').trim().split('\n')[0].trim();
-      if (t && t.length <= 32 && t !== '消息') return t;
-    }
+    const minX = window.innerWidth * 0.26, bad = new Set(['消息', '小红书', '通知', '首页', '发现', '发布', '我', '直播', 'RED', '点点']), list = [];
+    document.querySelectorAll('header, [class*="header"], [class*="title"], [class*="name"], span, div').forEach(el => {
+      if (el.children.length > 2) return;
+      const r = el.getBoundingClientRect();
+      if (r.left < minX || r.top < 0 || r.top > 110 || r.height < 14 || r.height > 56) return;
+      const t = (el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (t && t.length <= 32 && !bad.has(t) && !/^\d{1,2}:\d{2}$/.test(t)) list.push({ t, x: r.left, y: r.top });
+    });
+    if (list.length) { list.sort((a, b) => (a.y - b.y) || (a.x - b.x)); return list[0].t; }
     return '小红书群聊';
   }
   function scanDom() {
-    let added = 0;
-    document.querySelectorAll('a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="xhslink.com"]').forEach(a => {
-      const full = a.href || '';
-      if (full && recordNote({ url: full, title: (a.innerText || '').trim().split('\n')[0].slice(0, 80), author: '' })) added++;
+    let added = 0, minX = window.innerWidth * 0.28;
+    document.querySelectorAll('img[src*="xhscdn.com"]').forEach(img => {
+      if (!img.src || /avatar|picasso-static\/fe-platform/i.test(img.src)) return;
+      const r = img.getBoundingClientRect();
+      if (r.left < minX || r.width < 110 || r.height < 110) return;
+      let el = img;
+      for (let up = 0; up < 8 && el; up++, el = el.parentElement) {
+        const comp = el.__vueParentComponent;
+        if (comp) { if (comp.props) added += scanObject(comp.props, 0); if (comp.setupState) added += scanObject(comp.setupState, 0); }
+      }
+      let card = img.parentElement;
+      for (let i = 0; i < 5 && card; i++) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width <= 380 && cr.height >= r.height + 24 && (card.innerText || '').trim().length >= 2) break;
+        card = card.parentElement;
+      }
+      if (card) {
+        const lines = (card.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+        if (lines[0] && recordNote({ url: img.src, title: lines[0].slice(0, 80), author: (lines[1] || '').slice(0, 40), cover: img.src })) added++;
+      }
     });
     return added;
   }
@@ -108,10 +144,10 @@
   async function pushNotes(onlyUnsent = false) {
     scanDom();
     const list = [...discovered.entries()].filter(([k]) => !onlyUnsent || !sentKeys.has(k)).map(([k, v]) => ({ k, ...v }));
-    if (!list.length) { setNote(onlyUnsent ? '暂无新笔记' : '未识别到笔记链接，可点开群聊或上下滚动'); return; }
+    if (!list.length) { setNote(onlyUnsent ? '暂无新笔记' : '未识别到笔记卡片，可点开群聊或上下滚动'); return; }
     const col = detectGroupName();
     try {
-      const res = await gmReq('POST', '/auto-collect', { collection: col, items: list.map(({ url, title, author }) => ({ url, title, author })), cookie: document.cookie });
+      const res = await gmReq('POST', '/auto-collect', { collection: col, items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover })), cookie: document.cookie });
       connected = true;
       for (const it of list) sentKeys.add(it.k);
       setNote(`已入队 ${res.queued} 条，跳过重复 ${res.skipped} 条（合集：${col}）`);
@@ -122,7 +158,7 @@
 
   window.addEventListener('DOMContentLoaded', () => {
     const box = document.createElement('div');
-    box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:260px';
+    box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:266px';
     box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>★ LightScope 群聊收藏</strong><span id="ls-dot">检测中…</span></div><div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px"></div><div style="display:flex;gap:6px"><button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px;font-weight:600;cursor:pointer">同步本群</button><button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动监听：关</button></div><div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5"></div>`;
     document.body.appendChild(box);
     dotEl = box.querySelector('#ls-dot'); infoEl = box.querySelector('#ls-info'); msgEl = box.querySelector('#ls-msg'); autoBtn = box.querySelector('#ls-auto');

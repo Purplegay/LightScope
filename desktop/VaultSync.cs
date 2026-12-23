@@ -27,6 +27,7 @@ sealed partial class VaultHost {
         public string Collection { get; init; } = "";
         public string FallbackTitle { get; init; } = "";
         public string FallbackAuthor { get; init; } = "";
+        public List<string> FallbackImages { get; init; } = new();
         public string CookieOverride { get; init; } = "";
         public int MaxFrames { get; init; } = 6;
     }
@@ -211,9 +212,19 @@ sealed partial class VaultHost {
                 string title = (o["title"]?.GetValue<string>() ?? "").Trim();
                 string author = (o["author"]?.GetValue<string>() ?? "").Trim();
                 string ck = NormalizeCookieHeader(o["cookie"]?.GetValue<string>() ?? reqCookie);
+                var fbImgs = new List<string>();
+                if (o["images"] is JsonArray imgArr) {
+                    foreach (var iu in imgArr) {
+                        string s = (iu?.GetValue<string>() ?? "").Trim();
+                        if (s.StartsWith("http", StringComparison.OrdinalIgnoreCase)) fbImgs.Add(s);
+                    }
+                }
+                string singleCover = (o["cover"]?.GetValue<string>() ?? "").Trim();
+                if (singleCover.StartsWith("http", StringComparison.OrdinalIgnoreCase) && !fbImgs.Contains(singleCover))
+                    fbImgs.Add(singleCover);
                 candidates.Add(new CollectTask {
                     Url = url, Key = CanonicalKey(url), Collection = col,
-                    FallbackTitle = title, FallbackAuthor = author,
+                    FallbackTitle = title, FallbackAuthor = author, FallbackImages = fbImgs,
                     CookieOverride = ck, MaxFrames = maxFrames
                 });
             }
@@ -331,12 +342,20 @@ sealed partial class VaultHost {
         string cookie = !string.IsNullOrEmpty(task.CookieOverride) ? task.CookieOverride
             : (cookies.TryGetValue(platform, out var ck) ? ck : "");
 
-        ParsedPost post = platform switch {
-            "bilibili" => await ParseBilibiliAsync(task.Url, cookie, ct),
-            "xhs" => await ParseXiaohongshuAsync(task.Url, cookie, ct),
-            "douyin" => await ParseDouyinAsync(task.Url, cookie, ct),
-            _ => await ParseGenericImageOrPageAsync(task.Url, cookie, ct)
-        };
+        ParsedPost post;
+        try {
+            post = platform switch {
+                "bilibili" => await ParseBilibiliAsync(task.Url, cookie, ct),
+                "xhs" => await ParseXiaohongshuAsync(task.Url, cookie, ct),
+                "douyin" => await ParseDouyinAsync(task.Url, cookie, ct),
+                _ => await ParseGenericImageOrPageAsync(task.Url, cookie, ct)
+            };
+        } catch (Exception) when (task.FallbackImages.Count > 0) {
+            post = new ParsedPost(platform, task.Url, platform == "xhs" ? "https://www.xiaohongshu.com/" : task.Url,
+                string.IsNullOrWhiteSpace(task.FallbackTitle) ? "群聊分享笔记" : task.FallbackTitle,
+                string.IsNullOrWhiteSpace(task.FallbackAuthor) ? "小红书作者" : task.FallbackAuthor,
+                task.FallbackImages, null);
+        }
 
         string title = !string.IsNullOrWhiteSpace(post.Title) && post.Title != "小红书笔记" && post.Title != "网页灵感"
             ? post.Title : (!string.IsNullOrWhiteSpace(task.FallbackTitle) ? task.FallbackTitle : post.Title);
