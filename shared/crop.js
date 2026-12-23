@@ -134,9 +134,9 @@ const openCrop=(()=>{
  };
  image.onlostpointercapture=e=>{if(gesture?.id===e.pointerId)gesture=null};
  $('cropAuto').onclick=()=>{
-   const found=whiteMargins(source.img);
+   const found=(typeof gridSplitter!=='undefined'&&gridSplitter.detectBorder(source.img))||whiteMargins(source.img);
    if(found)margins=found;
-   hint.textContent=found?'已标出白边，请检查高光和白色背景，再应用裁切。':'未找到连续白边，可拖动边框或输入边距。';
+   hint.textContent=found?'已标出白边/黑边，请检查主体边缘，再应用裁切。':'未找到连续白边或黑边，可拖动边框或输入边距。';
    render();
  };
  $('cropReset').onclick=()=>{

@@ -182,9 +182,78 @@ const gridSplitter=(()=>{
    return out;
  }
 
- let lastImg=null,lastDet=null,dlg=null;
+ function detectBorder(img){
+   if(!img||img.width<80||img.height<80)return null;
+   const {width:w,height:h,data:d}=img;
+   const stepY=Math.max(1,Math.floor(h/220)),stepX=Math.max(1,Math.floor(w/220));
+   const sampleCol=(x)=>{
+     const rs=[],gs=[],bs=[];
+     for(let y=0;y<h;y+=stepY){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
+     rs.sort((a,b)=>a-b);gs.sort((a,b)=>a-b);bs.sort((a,b)=>a-b);
+     const m=rs.length>>1;return [rs[m],gs[m],bs[m]];
+   };
+   const sampleRow=(y)=>{
+     const rs=[],gs=[],bs=[];
+     for(let x=0;x<w;x+=stepX){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
+     rs.sort((a,b)=>a-b);gs.sort((a,b)=>a-b);bs.sort((a,b)=>a-b);
+     const m=rs.length>>1;return [rs[m],gs[m],bs[m]];
+   };
+   const colMatch=(x,ref)=>{
+     let hit=0,n=0;
+     for(let y=0;y<h;y+=stepY){
+       const j=(y*w+x)*4;
+       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=24)hit++;
+       n++;
+     }
+     return hit/n;
+   };
+   const rowMatch=(y,ref)=>{
+     let hit=0,n=0;
+     for(let x=0;x<w;x+=stepX){
+       const j=(y*w+x)*4;
+       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=24)hit++;
+       n++;
+     }
+     return hit/n;
+   };
+   const maxX=Math.floor(w*.44),maxY=Math.floor(h*.44);
+   // Tolerance 0.86 allows faint watermarks (e.g. bilibili logo) inside solid white/black bars
+   const scan=(limit,ref,matchFn,dir)=>{
+     // Borders are near-neutral (white/black/gray mattes) or tightly uniform at the outer edge
+     if(Math.max(...ref)-Math.min(...ref)>28)return 0;
+     if(matchFn(dir>0?0:limit.end,ref)<.95)return 0;
+     let run=0;
+     for(let k=0;k<limit.max;k++){
+       const idx=dir>0?k:limit.end-k;
+       if(matchFn(idx,ref)>=.86)run=k+1;
+       else break;
+     }
+     // Require a crisp boundary jump at the cut line (distinguishes mattes from gradual vignetting)
+     if(run>0&&run<limit.max){
+       const inside=dir>0?run:limit.end-run;
+       const inside2=dir>0?Math.min(limit.end,run+2):Math.max(0,limit.end-run-2);
+       if(matchFn(inside,ref)>.75&&matchFn(inside2,ref)>.65)return 0;
+     }
+     return run;
+   };
+   let left=scan({max:maxX,end:w-1},sampleCol(1),colMatch,1);
+   let right=scan({max:maxX,end:w-1},sampleCol(w-2),colMatch,-1);
+   let top=scan({max:maxY,end:h-1},sampleRow(1),rowMatch,1);
+   let bottom=scan({max:maxY,end:h-1},sampleRow(h-2),rowMatch,-1);
+
+   // Require meaningful border (at least 2% on one side and >= 5% total area removed)
+   if(left<w*.018)left=0;if(right<w*.018)right=0;
+   if(top<h*.018)top=0;if(bottom<h*.018)bottom=0;
+   const nw=w-left-right,nh=h-top-bottom;
+   if(nw<w*.24||nh<h*.24)return null;
+   const removed=1-(nw*nh)/(w*h);
+   if(removed<.05)return null;
+   return [left,top,right,bottom];
+ }
+
+ let lastImg=null,lastDet=null,lastBorder=null,dlg=null;
  function inspect(img){
-   if(img!==lastImg){lastImg=img;lastDet=detect(img)}
+   if(img!==lastImg){lastImg=img;lastDet=detect(img);lastBorder=detectBorder(img)}
    const b=$('gridSplit');
    if(b){
      if(lastDet){
@@ -197,7 +266,45 @@ const gridSplitter=(()=>{
        b.title='自动识别九宫格/四宫格拼图并切分为独立单图';
      }
    }
+   const tb=$('autoTrim');
+   if(tb){
+     if(lastBorder){
+       tb.textContent='自动去边';
+       tb.classList.add('main');
+       tb.title='检测到白边/黑边（左 '+lastBorder[0]+' / 上 '+lastBorder[1]+' / 右 '+lastBorder[2]+' / 下 '+lastBorder[3]+' px），点击一键去边';
+     }else{
+       tb.textContent='去边';
+       tb.classList.remove('main');
+       tb.title='自动识别并裁掉画面四周的白边、黑边与水印留边';
+     }
+   }
    return lastDet;
+ }
+
+ function autoTrim(){
+   const source=photos?.[active];
+   if(!source?.img)return;
+   const curImg=photo?.image||source.img;
+   const found=detectBorder(curImg);
+   if(!found){
+     toast('未检测到明显白边或黑边，可点「裁切」手动调整');
+     return;
+   }
+   const [left,top,right,bottom]=found;
+   const nw=curImg.width-left-right,nh=curImg.height-top-bottom;
+   const src=imageCanvas(curImg),c=document.createElement('canvas');
+   c.width=nw;c.height=nh;
+   const ctx=c.getContext('2d');
+   ctx.drawImage(src,left,top,nw,nh,0,0,nw,nh);
+   const croppedImg=ctx.getImageData(0,0,nw,nh);
+   src.width=1;c.width=1;
+   const existing=studyView(source).crop;
+   const crop=existing
+     ? {left:existing.left+left,top:existing.top+top,right:existing.right+right,bottom:existing.bottom+bottom,sourceWidth:existing.sourceWidth,sourceHeight:existing.sourceHeight}
+     : {left,top,right,bottom,sourceWidth:source.img.width,sourceHeight:source.img.height};
+   studyCrops.set(source,entry(source.name,croppedImg,{crop,scaled:source.scaled}));
+   loadStudy(active,{lighting:page===6});
+   toast(`已自动去边（新尺寸 ${nw} × ${nh}，可点「调整裁切」还原）`);
  }
 
  function openDialog(){
@@ -275,6 +382,8 @@ const gridSplitter=(()=>{
  if(typeof document!=='undefined'){
    const btnEl=document.getElementById('gridSplit');
    if(btnEl)btnEl.onclick=openDialog;
+   const trimEl=document.getElementById('autoTrim');
+   if(trimEl)trimEl.onclick=autoTrim;
  }
- return {detect,buildRects,sliceImage,inspect,openDialog};
+ return {detect,detectBorder,autoTrim,buildRects,sliceImage,inspect,openDialog};
 })();
