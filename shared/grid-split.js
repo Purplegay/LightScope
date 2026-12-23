@@ -15,8 +15,8 @@ const gridSplitter=(()=>{
  function axisProfiles(img){
    const {width:w,height:h,data:d}=img;
    const stepY=Math.max(1,Math.floor(h/240)),stepX=Math.max(1,Math.floor(w/240));
-   const colEdge=new Float32Array(w),colCov=new Float32Array(w),colVar=new Float32Array(w);
-   const rowEdge=new Float32Array(h),rowCov=new Float32Array(h),rowVar=new Float32Array(h);
+   const colEdge=new Float32Array(w),colCov=new Float32Array(w),colVar=new Float32Array(w),colChroma=new Float32Array(w),colLuma=new Float32Array(w);
+   const rowEdge=new Float32Array(h),rowCov=new Float32Array(h),rowVar=new Float32Array(h),rowChroma=new Float32Array(h),rowLuma=new Float32Array(h);
 
    for(let x=1;x<w;x++){
      let diffSum=0,hits=0,n=0,mr=0,mg=0,mb=0,vr=0,vg=0,vb=0;
@@ -35,6 +35,8 @@ const gridSplitter=(()=>{
      colEdge[x]=diffSum/n;
      colCov[x]=hits/n;
      colVar[x]=Math.sqrt((vr+vg+vb)/(3*n));
+     colChroma[x]=Math.max(mr,mg,mb)-Math.min(mr,mg,mb);
+     colLuma[x]=(mr+mg+mb)/3;
    }
 
    for(let y=1;y<h;y++){
@@ -54,35 +56,41 @@ const gridSplitter=(()=>{
      rowEdge[y]=diffSum/n;
      rowCov[y]=hits/n;
      rowVar[y]=Math.sqrt((vr+vg+vb)/(3*n));
+     rowChroma[y]=Math.max(mr,mg,mb)-Math.min(mr,mg,mb);
+     rowLuma[y]=(mr+mg+mb)/3;
    }
-   return {colEdge,colCov,colVar,rowEdge,rowCov,rowVar};
+   return {colEdge,colCov,colVar,colChroma,colLuma,rowEdge,rowCov,rowVar,rowChroma,rowLuma};
  }
 
- function evalAxis(edge,cov,std,len,count){
-   if(count<=1)return {ok:true,score:0,cuts:[0,len],gaps:[[0,0]]};
+ function evalAxis(edge,cov,std,chroma,luma,len,count,singleAxis){
+   if(count<=1)return {ok:true,score:0,cuts:[0,len],gaps:[[0,0]],seamOnly:true};
    const win=Math.max(4,Math.round(len*.035));
    const bgLo=Math.max(6,Math.round(len*.045)),bgHi=Math.max(12,Math.round(len*.11));
    const cuts=[0],gaps=[];
-   let scoreSum=0;
+   let scoreSum=0,seamCount=0;
    for(let k=1;k<count;k++){
      const expected=Math.round(k*len/count);
      const a=Math.max(2,expected-win),b=Math.min(len-2,expected+win);
-     // 1. Check solid seam (white/black/uniform gutter)
+     // 1. Check solid seam (white/black/neutral uniform gutter; rejects colored wood frames, sky, etc.)
      let seamBest=-1,seamStart=-1,seamEnd=-1,minVar=Infinity;
      for(let i=a;i<=b;i++){
        if(std[i]<minVar){minVar=std[i];seamBest=i}
      }
      let isSeam=false;
-     if(minVar<7.5){
+     const seamIsNeutral=seamBest>0&&chroma[seamBest]<=18&&(luma[seamBest]>=222||luma[seamBest]<=34||(minVar<4.5&&chroma[seamBest]<=12));
+     if(minVar<7.5&&seamIsNeutral){
        seamStart=seamBest;seamEnd=seamBest;
-       while(seamStart>2&&std[seamStart-1]<10&&seamBest-seamStart<len*.04)seamStart--;
-       while(seamEnd<len-2&&std[seamEnd+1]<10&&seamEnd-seamBest<len*.04)seamEnd++;
-       // 检查左右两个格子内部区域（最多半格宽）是否各自存在真实主体内容，适配白棚/纯色背景留白较宽的人像九宫格
-       const halfCell=Math.max(8,Math.round(len/(count*2)));
-       let lMax=0,rMax=0;
-       for(let i=Math.max(1,seamStart-halfCell);i<Math.max(1,seamStart-1);i++)if(std[i]>lMax)lMax=std[i];
-       for(let i=Math.min(len-1,seamEnd+2);i<=Math.min(len-1,seamEnd+halfCell);i++)if(std[i]>rMax)rMax=std[i];
-       if(lMax>14&&rMax>14)isSeam=true;
+       while(seamStart>2&&std[seamStart-1]<10&&chroma[seamStart-1]<=20&&seamBest-seamStart<len*.04)seamStart--;
+       while(seamEnd<len-2&&std[seamEnd+1]<10&&chroma[seamEnd+1]<=20&&seamEnd-seamBest<len*.04)seamEnd++;
+       const seamW=seamEnd-seamStart+1;
+       if(!singleAxis||seamW<=Math.max(24,len*.04)){
+         // 检查左右两个格子内部区域（最多半格宽）是否各自存在真实主体内容，适配白棚/纯色背景留白较宽的人像九宫格
+         const halfCell=Math.max(8,Math.round(len/(count*2)));
+         let lMax=0,rMax=0;
+         for(let i=Math.max(1,seamStart-halfCell);i<Math.max(1,seamStart-1);i++)if(std[i]>lMax)lMax=std[i];
+         for(let i=Math.min(len-1,seamEnd+2);i<=Math.min(len-1,seamEnd+halfCell);i++)if(std[i]>rMax)rMax=std[i];
+         if(lMax>14&&rMax>14)isSeam=true;
+       }
      }
      // 2. Check sharp full-span seamless gradient step
      let bestPos=expected,bestEdge=0;
@@ -95,7 +103,14 @@ const gridSplitter=(()=>{
      bgVals.sort((x,y)=>x-y);
      const med=bgVals.length?bgVals[bgVals.length>>1]:8;
      const ratio=bestEdge/Math.max(2.5,med);
-     const isStep=bestEdge>=14&&cov[bestPos]>=.48&&ratio>=2.1;
+     let isStep=false;
+     if(singleAxis){
+       // 单轴无缝拼图（如 1×2 / 2×1）：必须全幅贯通（>=92% 无主体跨越）且为 1–2px 像素级尖峰，防止普通照片的窗框、地平线、桌面被腰斩
+       const sideMax=Math.max(bestPos>=4?edge[bestPos-3]:0,bestPos+3<len?edge[bestPos+3]:0);
+       isStep=bestEdge>=28&&cov[bestPos]>=.92&&ratio>=3.8&&bestEdge>=Math.max(6,sideMax)*2.5;
+     }else{
+       isStep=bestEdge>=16&&cov[bestPos]>=.52&&ratio>=2.2;
+     }
 
      if(!isSeam&&!isStep)return {ok:false,score:0};
      if(isSeam){
@@ -103,6 +118,7 @@ const gridSplitter=(()=>{
        cuts.push(mid);
        gaps.push([seamStart,seamEnd+1]);
        scoreSum+=3.6;
+       seamCount++;
      }else{
        cuts.push(bestPos);
        gaps.push([bestPos,bestPos]);
@@ -110,7 +126,7 @@ const gridSplitter=(()=>{
      }
    }
    cuts.push(len);
-   return {ok:true,score:scoreSum/(count-1),cuts,gaps};
+   return {ok:true,score:scoreSum/(count-1),cuts,gaps,seamOnly:seamCount===count-1};
  }
 
  function trimOuter(std,len){
@@ -210,14 +226,17 @@ const gridSplitter=(()=>{
    const [y0,y1]=trimOuter(p.rowVar,img.height);
    let best=null;
    for(const [cols,rows,label] of PRESETS){
-     const ax=evalAxis(p.colEdge,p.colCov,p.colVar,img.width,cols);
+     const singleAxis=cols===1||rows===1;
+     const ax=evalAxis(p.colEdge,p.colCov,p.colVar,p.colChroma,p.colLuma,img.width,cols,singleAxis);
      if(!ax.ok)continue;
-     const ay=evalAxis(p.rowEdge,p.rowCov,p.rowVar,img.height,rows);
+     const ay=evalAxis(p.rowEdge,p.rowCov,p.rowVar,p.rowChroma,p.rowLuma,img.height,rows,singleAxis);
      if(!ay.ok)continue;
      const lines=(cols-1)+(rows-1);
      const totalScore=(ax.score*(cols-1)+ay.score*(rows-1))/lines+(cols>=2&&rows>=2?1.2:0)+(cols===3&&rows===3?.6:0);
-     // Single-axis splits (1x2, 2x1, 1x3, 3x1) require stronger evidence to avoid splitting normal photos
-     if((cols===1||rows===1)&&totalScore<2.8)continue;
+     // Single-axis splits (1x2, 2x1, 1x3, 3x1) require stronger evidence; seamless 1x2/2x1 need very strong proof
+     const seamOnly=(cols>1?ax.seamOnly:true)&&(rows>1?ay.seamOnly:true);
+     const minSingle=seamOnly?3.2:(lines===1?3.8:3.4);
+     if(singleAxis&&totalScore<minSingle)continue;
      if(!best||totalScore>best.score){
        best={cols,rows,label,score:totalScore,xCuts:ax.cuts,yCuts:ay.cuts,xGaps:ax.gaps,yGaps:ay.gaps,outer:[x0,y0,x1,y1]};
      }
