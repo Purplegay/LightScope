@@ -2,6 +2,14 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.3 openReview 几何不变快路径与主舞台微粗糙度 PBR 材质
+
+**当前结论**　1.37.3 已更新到 `C:\LightScope`。围绕自动拟合/深度推理高频试灯性能与主舞台环境质感同步升级：
+1. **`openReview.render` L2 几何不变快路径（`shared/studio3d.js`）**：多方案拟合、深度推理与精修过程中，当仅调整某盏灯的亮度（`ev`）或色温/色相（`hex`）且新旧均非熄灭时，直接原地更新 `SpotLight`、`roomReturn`（精确保留 `Math.min` 钳位）与 `floorReturn`（精确缩放地板回光与后墙二次回光并校验 `flux ≥ 0.01` 阈值）的光强与颜色，100% 复用已烘焙的 `1024×1024` 主阴影贴图与 `512×512` 地板阴影贴图，彻底跳过 1,700 格射线积分与 WebGL Framebuffer 重建；与全量重建逐像素最大误差 `0`。
+2. **主舞台专业影棚地面与无影幕布微粗糙度 PBR 纹理（`studioRoughTex` + `buildStudioRoom(T, detailed)`）**：仅在主舞台（`detailed = true`）为地板与无影幕布挂接零外部依赖的 `128×128` 无缝程序化 `roughnessMap`（保持反照率 `color` 不变），让 `RectAreaLight` 与 `PMREM` 呈现真实影棚地胶与无影幕布的细腻哑光高光变化；`openReview` 复核机位保持 `detailed = false`，确保全部拟合与像素级回归零漂移。
+
+---
+
 ## 接手先读 · 1.37.2 皮肤次表面散射 SSS、微毛孔法线、光学光晕与主舞台按灯增量缓存
 
 **当前结论**　1.37.2 已更新到 `C:\LightScope`。在 1.37.1 真人扫描头雕基础上，从光学材质写实度与 3D 影棚交互性能两端同步升级：

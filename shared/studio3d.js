@@ -4,7 +4,7 @@
  let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
  let subject=null,subjectData=null;
  let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false,headScanGeo=null;
- let skinNormTex=null,glowSpriteTex=null,liveRigCache=[],liveCacheSubject=null,syncRaf=0;
+ let skinNormTex=null,glowSpriteTex=null,roomRoughTex={},liveRigCache=[],liveCacheSubject=null,syncRaf=0;
  const presets={
    '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
    'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
@@ -144,6 +144,38 @@
    tex.magFilter=tex.minFilter=T.LinearFilter;
    tex.needsUpdate=true;
    skinNormTex=tex;
+   return tex;
+ }
+
+ // Procedural seamless studio floor & cyclorama roughness textures (display-only,
+ // keeps albedo identical while giving RectAreaLight & PMREM realistic matte variation).
+ function studioRoughTex(T,kind){
+   if(roomRoughTex[kind])return roomRoughTex[kind];
+   const n=128,data=new Uint8Array(n*n*4);
+   const hash=(x,y)=>{
+     const s=Math.sin(((x%n+n)%n)*91.7+((y%n+n)%n)*269.5)*43758.5453;
+     return s-Math.floor(s);
+   };
+   const vnoise=(x,y,freq)=>{
+     const fx=x*freq/n,fy=y*freq/n,ix=Math.floor(fx),iy=Math.floor(fy);
+     const ux=fx-ix,uy=fy-iy,sx=ux*ux*(3-2*ux),sy=uy*uy*(3-2*uy);
+     const a=hash(ix,iy),b=hash(ix+1,iy),c=hash(ix,iy+1),d=hash(ix+1,iy+1);
+     return a+(b-a)*sx+(c-a)*sy+(a-b-c+d)*sx*sy;
+   };
+   const lo=kind==='floor'?.70:.84,hi=kind==='floor'?.84:.93;
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+     const v=kind==='floor'
+       ?(.50*vnoise(x,y,8)+.32*vnoise(x,y,24)+.18*hash(x,y))
+       :(.60*vnoise(x,y,16)+.25*vnoise(x,y,48)+.15*hash(x,y));
+     const g=Math.round((lo+(hi-lo)*clamp(v,0,1))*255);
+     data.set([g,g,g,255],(y*n+x)*4);
+   }
+   const tex=new T.DataTexture(data,n,n,T.RGBAFormat);
+   tex.wrapS=tex.wrapT=T.RepeatWrapping;
+   tex.repeat.set(kind==='floor'?6:5,kind==='floor'?6:3);
+   tex.magFilter=tex.minFilter=T.LinearFilter;
+   tex.needsUpdate=true;
+   roomRoughTex[kind]=tex;
    return tex;
  }
 
@@ -310,10 +342,10 @@
  }
 
  // 构建专业 3D 影棚空间：地板 + 弯曲无影背景幕布 Cyclorama + 顶棚金属桁架 + 前方相机
- function buildStudioRoom(T){
+ function buildStudioRoom(T,detailed=false){
    const g=new T.Group();
    // 1. 专业影棚浅灰白地板（如实反射蓝/紫/品红 RGB 氛围光与清晰地面人影！）
-   const floorMat=new T.MeshStandardMaterial({color:0x7c8696,roughness:.76,metalness:.04});
+   const floorMat=new T.MeshStandardMaterial({color:0x7c8696,roughness:detailed?1:.76,metalness:.04,roughnessMap:detailed?studioRoughTex(T,'floor'):null});
    const floor=new T.Mesh(new T.PlaneGeometry(10,10),floorMat);
    floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;g.add(floor);
 
@@ -354,7 +386,7 @@
    cycGeo.setAttribute('position',new T.Float32BufferAttribute(verts,3));
    cycGeo.setIndex(idx);cycGeo.computeVertexNormals();
    cycGeo.setAttribute('color',new T.BufferAttribute(new Float32Array(verts.length).fill(1),3));
-   const cycMat=new T.MeshStandardMaterial({vertexColors:true,color:0xa8b2c2,roughness:.88,metalness:.01,side:T.DoubleSide});
+   const cycMat=new T.MeshStandardMaterial({vertexColors:true,color:0xa8b2c2,roughness:detailed?1:.88,metalness:.01,roughnessMap:detailed?studioRoughTex(T,'wall'):null,side:T.DoubleSide});
    const cyc=new T.Mesh(cycGeo,cycMat);
    cyc.receiveShadow=true;g.add(cyc);
    g.userData.floor=floorMat;g.userData.wall=cycMat;g.userData.backdrop=cyc;
@@ -542,10 +574,13 @@
    }
    const color=spot.color.clone().multiply(floor.color).multiplyScalar(1-floor.metalness);
    const group=new T.Group();
+   group.userData.basePower=spot.intensity;
+   group.userData.baseFlux=flux;
    patches.sort((a,b)=>b.flux-a.flux);
    for(const [i,p] of patches.entries()){
      if(!p.flux)continue;
      const bounce=new T.SpotLight(color,p.flux/Math.PI,10,1.55,1,2);
+     bounce.userData.baseIntensity=bounce.intensity;
      bounce.position.set(p.x/p.flux,.025,p.z/p.flux);
      bounce.target.position.copy(bounce.position);bounce.target.position.y=1;
      // Bound the number of shadow maps independently of the footprint.
@@ -566,6 +601,8 @@
      const received=flux/Math.PI*d*h/(r2*r2);
      const area=Math.min(4,Math.PI*r2*.5);
      const spill=new T.SpotLight(color.clone().multiplyScalar(wall),received*area/Math.PI,10,1.55,1,2);
+     spill.userData.baseIntensity=spill.intensity;
+     spill.userData.isWallSpill=true;
      spill.position.set(cx,h,z+.02);
      spill.target.position.set(cx,h,z+1);
      group.add(spill,spill.target);
@@ -744,7 +781,8 @@
    if(d.z>=0||p.z<=-2.4)return;
    const t=(-2.4-p.z)/d.z,x=p.x+t*d.x,y=p.y+t*d.y;
    const area=clamp((2.8-Math.abs(x))/.8)*clamp(Math.min(y,2.9-y)/.6);
-   const flux=spot.intensity*area*(-d.z)*Math.min(1,(1-Math.cos(spot.angle))/.4);
+   const geomFactor=area*(-d.z)*Math.min(1,(1-Math.cos(spot.angle))/.4);
+   const flux=spot.intensity*geomFactor;
    if(!(flux>0))return;
    if([1,-1].includes(lamp.returnSide)){
      const fill=new T.HemisphereLight(spot.color,spot.color.clone().multiplyScalar(.18),Math.min(3.5,flux/Math.PI));
@@ -754,13 +792,15 @@
      // Split the estimated return between diffuse room fill and a
      // directional reflection. Both disappear with the incident beam.
      const mix=Number.isFinite(lamp.returnMix)&&Number.isFinite(lamp.returnHeight)&&Number.isFinite(lamp.returnAngle)?clamp(lamp.returnMix,0,.5):0;
+     let board=null;
      if(mix){
        const h=lamp.returnHeight*Math.PI/180,a=lamp.returnAngle*Math.PI/180;
-       const board=new T.DirectionalLight(spot.color,fill.intensity*mix);
+       board=new T.DirectionalLight(spot.color,fill.intensity*mix);
        board.position.set(lamp.returnSide*Math.sin(a)*Math.cos(h),Math.sin(h),Math.cos(a)*Math.cos(h)).sub(p);
        fill.intensity*=1-mix;
        spot.add(board);
      }
+     spot.userData.roomMeta={kind:'side',geomFactor,mix,fill,board};
      return;
    }
    // Diffuse secondary bounce from the illuminated cyclorama patch back into
@@ -768,6 +808,7 @@
    const bounce=new T.PointLight(spot.color,Math.min(5.5,flux*.16),7.5,1.25);
    bounce.position.set(clamp(x,-2.6,2.6)-p.x,clamp(y,.25,2.65)-p.y,-2.15-p.z);
    spot.add(bounce);
+   spot.userData.roomMeta={kind:'cyc',geomFactor,bounce};
  }
  // One diffuse response per receiving material. A projected mesh shares
  // one draw call, so keep garment and skin responses separate.
@@ -974,14 +1015,59 @@
    }
    let last=[];
    function render(plan,reflect=rigState.floorEnabled!==false,receivers=null){
+     const floorMat=room.userData.floor;
      const next=plan.map((l,i)=>{
-       const key=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.returnSide,l.returnMix,l.returnHeight,l.returnAngle,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.ev,l.hex,l.modifier,l.soft]);
-       if(last[i]?.key===key)return last[i];
+       const geomKey=JSON.stringify([reflect,shadowBudget(plan.length,i),i,l.role,l.returnSide,l.returnMix,l.returnHeight,l.returnAngle,l.dist,l.aimY,l.headYaw,l.headPitch,l.headRoll,l.angle,l.height,l.modifier,l.soft]);
+       const key=geomKey+'|'+JSON.stringify([l.ev,l.hex]);
+       const prev=last[i];
+       if(prev?.key===key)return prev;
+       // Geometry-invariant fast path: when only ev or hex changes (both non-zero),
+       // reuse baked 1024x1024 shadow map & 1700-ray floorReturn distribution in-place.
+       if(prev&&prev.geomKey===geomKey){
+         const newCol=new T.Color(l.hex);
+         const kind=lightTarget(l),ms=modifierSpec(l.modifier||defaultModifier(l,i));
+         const newPower=(kind==='背景'?10:kind==='轮廓'?19:16)*(ms.shape==='fresnel'?1.22:1)*2**clamp(l.ev||0,-5,2);
+         const oldOk=prev.spot.intensity>0&&prev.spot.color.getHex()>0;
+         const newOk=newPower>0&&newCol.getHex()>0;
+         const bounceOk=!prev.bounce||(prev.bounce.userData.baseFlux*(newPower/prev.bounce.userData.basePower)>=.01);
+         const noFloorSafe=!prev.noFloor||newPower<=prev.spot.intensity;
+         if(oldOk&&newOk&&bounceOk&&(!reflect||outdoor||prev.bounce||(prev.noFloor&&noFloorSafe))){
+           prev.spot.color.copy(newCol);
+           prev.spot.intensity=newPower;
+           const rm=prev.spot.userData.roomMeta;
+           if(rm){
+             const flux=newPower*rm.geomFactor;
+             if(rm.kind==='side'){
+               const fillInt=Math.min(3.5,flux/Math.PI);
+               rm.fill.color.copy(newCol);
+               rm.fill.groundColor.copy(newCol).multiplyScalar(.18);
+               rm.fill.intensity=fillInt*(1-rm.mix);
+               if(rm.board){rm.board.color.copy(newCol);rm.board.intensity=fillInt*rm.mix}
+             }else{
+               rm.bounce.color.copy(newCol);
+               rm.bounce.intensity=Math.min(5.5,flux*.16);
+             }
+           }
+           if(prev.bounce){
+             const scale=newPower/prev.bounce.userData.basePower;
+             const bounceCol=newCol.clone().multiply(floorMat.color).multiplyScalar(1-floorMat.metalness);
+             const wall=floorMat.userData.wallReturn||0;
+             for(const ch of prev.bounce.children){
+               if(!ch.isSpotLight)continue;
+               ch.intensity=ch.userData.baseIntensity*scale;
+               ch.color.copy(bounceCol);
+               if(ch.userData.isWallSpill)ch.color.multiplyScalar(wall);
+             }
+           }
+           prev.key=key;
+           return prev;
+         }
+       }
        const beam=emitter(T,l,i),{spot,area}=beam;
-       const bounce=reflect&&!outdoor?floorReturn(T,beam,mannequin,room.userData.floor,shadowBudget(plan.length,i)):null;
+       const bounce=reflect&&!outdoor?floorReturn(T,beam,mannequin,floorMat,shadowBudget(plan.length,i)):null;
        if(!outdoor)roomReturn(T,l,spot);
        spot.shadow.autoUpdate=false;spot.shadow.needsUpdate=true;
-       return {key,spot,area,bounce};
+       return {key,geomKey,spot,area,bounce,noFloor:reflect&&!outdoor&&!bounce};
      });
      lights.clear();
      last.forEach(({spot,bounce},i)=>{if(spot!==next[i]?.spot){spot.shadow.dispose();if(bounce)disposeTree(bounce)}});
@@ -1342,7 +1428,7 @@
      scene.add(hemiLight);
      probeLight=new T.LightProbe();
      scene.add(probeLight);
-     roomGroup=buildStudioRoom(T);
+     roomGroup=buildStudioRoom(T,true);
      environment(T,scene,roomGroup,hemiLight,rigState.sceneMode==='outdoor');
      scene.add(roomGroup);
      syncSubject();
