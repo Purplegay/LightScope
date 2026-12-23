@@ -964,6 +964,11 @@ const inspirationVault = (() => {
     if (!dialogEl) return;
     const body = dialogEl.querySelector('#vaultRoot');
     if (!body) return;
+    const prevScroll = {
+      content: body.querySelector('.v-content')?.scrollTop || 0,
+      side: body.querySelector('.v-side')?.scrollTop || 0,
+      links: body.querySelector('.v-link-list')?.scrollTop || 0
+    };
 
     const lightCounts = countBy(it => it.analysis?.lightCat);
     const colorCounts = countBy(it => it.analysis?.colorCat);
@@ -1366,6 +1371,9 @@ const inspirationVault = (() => {
 
     const searchEl = body.querySelector('#vaultSearch');
     if (searchEl) searchEl.oninput = e => { state.search = e.target.value; render(); };
+    const cEl = body.querySelector('.v-content'); if (cEl && prevScroll.content) cEl.scrollTop = prevScroll.content;
+    const sEl = body.querySelector('.v-side'); if (sEl && prevScroll.side) sEl.scrollTop = prevScroll.side;
+    const lEl = body.querySelector('.v-link-list'); if (lEl && prevScroll.links) lEl.scrollTop = prevScroll.links;
     const histSel = body.querySelector('#vaultHistorySel');
     if (histSel) histSel.onchange = e => { state.historyRange = e.target.value; render(); };
     const platSel = body.querySelector('#vaultPlatSel');
