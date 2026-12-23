@@ -149,7 +149,8 @@ function defaultModifier(L,i){
  if(L.role==='背景')return '洗墙灯';
  if(L.role==='轮廓')return '条形柔光箱';
  if(L.role==='色光'||(L.isRgb&&i>0))return 'RGB 灯管';
- if(L.soft==='硬光')return '束光筒/裸灯';
+ if(L.soft==='硬光')return i===0?'菲涅尔聚光灯':'束光筒/裸灯';
+ if(L.soft==='中硬光')return '菲涅尔聚光灯';
  if(i===0)return L.soft==='柔光'?'八角柔光箱':'深口抛物线';
  return '深口抛物线';
 }

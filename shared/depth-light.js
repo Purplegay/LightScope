@@ -43,9 +43,10 @@
      e2+=L[4]*L[4]+L[5]*L[5]+L[6]*L[6]+L[7]*L[7]+L[8]*L[8];
    }
    const r=Math.sqrt(e2)/Math.max(1e-5,Math.sqrt(e1));
-   if(r>=.44)return {tag:'硬光',ratio:+r.toFixed(2),spread:13};
-   if(r<=.24)return {tag:'柔光',ratio:+r.toFixed(2),spread:26};
-   return {tag:'中柔光',ratio:+r.toFixed(2),spread:19};
+   if(r>=.36)return {tag:'硬光',ratio:+r.toFixed(2),spread:13};
+   if(r>=.30)return {tag:'中硬光',ratio:+r.toFixed(2),spread:15};
+   if(r<=.22)return {tag:'柔光',ratio:+r.toFixed(2),spread:26};
+   return {tag:'中柔光',ratio:+r.toFixed(2),spread:20};
  }
 
  // 镜面高光色校准：高光反射色直接反映真实光源颜色，可缓解物体固有色（如橙球、彩衣）把白光拉偏。

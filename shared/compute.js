@@ -310,9 +310,13 @@ function decomposeLights(coeffs,rimHints=[],maxLights=0){
      });
      if(isBgSpill){subtract(cand);continue}
      const minColorDiff=Math.min(...lights.map(L=>colorAngleDeg(cand.rgb,L.linRgb)));
+     const hasMatchingHint=rimMetas.some(({r,m})=>Math.sign(r.angle)===Math.sign(cand.az)&&(colorAngleDeg(cand.rgb,r.linRgb)<32||(metaC.isRgb&&m.isRgb&&hDiff(metaC.hue,m.hue)<48)));
+     const isEdgeColorLeak=maxLights===0&&!lights[0].isRgb&&!hasMatchingHint&&(Math.abs(cand.az)>=62||cand.el<=12)&&metaC.isRgb&&(ratio<.35||metaC.sat<.52);
+     const isSameSideLobe=maxLights===0&&isSecond&&!metaC.isRgb&&!lights[0].isRgb&&Math.sign(cand.az)===Math.sign(lights[0].angle)&&minColorDiff<14&&ratio<.36;
+     if(isEdgeColorLeak||isSameSideLobe){subtract(cand);continue}
      const passAuto=isSecond
-       ?(ratio>=.22||(ratio>=.10&&minColorDiff>=22&&metaC.sat>=.26))
-       :(ratio>=.30||(ratio>=.26&&minColorDiff>=30&&metaC.isRgb));
+       ?(ratio>=.22||(ratio>=.14&&minColorDiff>=24&&metaC.sat>=.42&&hasMatchingHint)||(ratio>=.26&&minColorDiff>=26&&metaC.sat>=.50))
+       :(ratio>=.32||(ratio>=.28&&minColorDiff>=30&&metaC.isRgb&&metaC.sat>=.50));
      // 若用户手动指定了更多灯数，放宽残差门槛，但先留出空位给 rimHints
      const reserveForRim=Math.min(rimHints?.length||0,Math.max(0,limit-lights.length));
      const forcedRoom=maxLights>0&&(lights.length+reserveForRim<limit)&&ratio>=.04;
@@ -874,10 +878,11 @@ function studyBackdrop(p,rect,seg=null,grid=null){
        }
        if(hits>=3)break;
      }
-     if(hits<3)continue;
+     if(hits<5||!peak||peak.peak<120)continue;
      const delta=peak.rgb.map((n,k)=>Math.max(0,lin[n]-rgb[k]));
      const m=lightColorMeta(delta),energy=Math.hypot(...delta);
-     if(!m.isRgb||spot&&spot.energy>=energy)continue;
+     const darkFrac=samples.filter(c=>c.peak<36).length/Math.max(1,samples.length);
+     if(!m.isRgb||m.sat<.30||energy<.18||(darkFrac>.55&&hits<8)||spot&&spot.energy>=energy)continue;
      spot={angle,height:25,role:'背景',linRgb:delta,energy,hue:m.hue,
        note:label+'侧有渐变亮斑，已扣除估计墙色，推测为独立背景灯。'};
    }
@@ -975,7 +980,7 @@ function estimateSceneLighting(p,boxRect,maxLights=0,study=undefined,seg=null){
  const segActive=study&&seg?.masks?.[0]?.some(v=>v<128);
  const cx=l+rw/2,cy=t+rh/2,rx=rw*.44,ry=rh*.44;
  const step=Math.max(2,round(Math.max(rw,rh)/44));
- const samples=[];
+ const samples=[],lums=[];
  for(let y=t;y<b;y+=step)for(let x=l;x<r;x+=step){
    const nx=(x-cx)/rx,ny=(cy-y)/ry,r2=nx*nx+ny*ny;
    if(r2>.94)continue;
@@ -988,14 +993,35 @@ function estimateSceneLighting(p,boxRect,maxLights=0,study=undefined,seg=null){
      if(segActive){
        const [sl,st,sr,sb]=seg.rect;
        if(x<sl||y<st||x>=sr||y>=sb||seg.masks[0][Math.floor((y-st)*seg.h/(sb-st))*seg.w+Math.floor((x-sl)*seg.w/(sr-sl))]>127)continue;
-     }else if(Math.abs(nx)>.45)continue;
+     }else if((study.lights?.length||0)>0&&Math.abs(nx)>.68)continue;
    }
-   if(Math.max(dr,dg,db)>=253||Math.max(dr,dg,db)<=3)continue;
-   const w=.35+.65*(1-r2*.5);
+   const peak=Math.max(dr,dg,db);
+   if(peak<=3)continue;
+   // 保留受光过曝高光区（仅略降权），避免强硬光场景丢掉主光受光面导致主灯方向反转！
+   const w=(.35+.65*(1-r2*.5))*(peak>=253?.82:1);
    samples.push({n:[nx,ny,nz],rgb:[lin[dr],lin[dg],lin[db]],w});
+   lums.push(p.k[k]);
  }
  const sh=solveRgbSH(samples,[1,1,1]);
  if(!sh)return null;
  const extras=detectSceneExtraLights(p,boxRect,seg,study);
- return {...decomposeLights(sh.coeffs,extras,maxLights),fit:sh.fit,count:sh.count,source:'画面 RGB 球谐'};
+ const dec=decomposeLights(sh.coeffs,extras,maxLights);
+ // 结合球谐高频比与前景明暗动态比估计主灯光质（硬光/中硬光/中柔光/柔光）
+ if(dec.lights[0]&&lums.length>=20){
+   lums.sort((a,b)=>a-b);
+   const p15=lums[Math.floor(lums.length*.15)]||1,p92=lums[Math.floor(lums.length*.92)]||1;
+   const contrast=p92/Math.max(8,p15);
+   let e1=0,e2=0;
+   for(let c=0;c<3;c++){
+     const L=sh.coeffs[c];
+     e1+=L[1]*L[1]+L[2]*L[2]+L[3]*L[3];
+     e2+=L[4]*L[4]+L[5]*L[5]+L[6]*L[6]+L[7]*L[7]+L[8]*L[8];
+   }
+   const shR=Math.sqrt(e2)/Math.max(1e-5,Math.sqrt(e1));
+   if(contrast>=5.5||shR>=.38){dec.lights[0].soft='硬光';dec.lights[0].spread=13}
+   else if(contrast>=3.6||shR>=.31){dec.lights[0].soft='中硬光';dec.lights[0].spread=15}
+   else if(contrast<=2.0&&shR<=.22){dec.lights[0].soft='柔光';dec.lights[0].spread=26}
+   else{dec.lights[0].soft='中柔光';dec.lights[0].spread=20}
+ }
+ return {...dec,fit:sh.fit,count:sh.count,source:'画面 RGB 球谐'};
 }
