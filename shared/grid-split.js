@@ -233,9 +233,11 @@ const gridSplitter=(()=>{
      if(!ay.ok)continue;
      const lines=(cols-1)+(rows-1);
      const totalScore=(ax.score*(cols-1)+ay.score*(rows-1))/lines+(cols>=2&&rows>=2?1.2:0)+(cols===3&&rows===3?.6:0);
-     // Single-axis splits (1x2, 2x1, 1x3, 3x1) require stronger evidence; seamless 1x2/2x1 need very strong proof
+     // Single-axis 1x2 / 2x1 have only 1 center line, which frequently hits 50/50 photography compositions (horizons, railings, window frames).
+     // Only auto-split 1x2 / 2x1 when an actual neutral white/black gutter seam is present; 1x3 / 3x1 and multi-axis grids still support seamless splits.
      const seamOnly=(cols>1?ax.seamOnly:true)&&(rows>1?ay.seamOnly:true);
-     const minSingle=seamOnly?3.2:(lines===1?3.8:3.4);
+     if(singleAxis&&lines===1&&!seamOnly)continue;
+     const minSingle=seamOnly?3.2:3.4;
      if(singleAxis&&totalScore<minSingle)continue;
      if(!best||totalScore>best.score){
        best={cols,rows,label,score:totalScore,xCuts:ax.cuts,yCuts:ay.cuts,xGaps:ax.gaps,yGaps:ay.gaps,outer:[x0,y0,x1,y1]};
