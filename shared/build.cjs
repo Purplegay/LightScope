@@ -60,7 +60,7 @@ const js='\n"use strict";\n/* LightScope · SPDX-License-Identifier: GPL-3.0-onl
  'const portrait='+(withAi?read('portrait.js'):'null')+';\n'+
  'const depthLight='+(withAi?read('depth-light.js'):'null')+';\n'+
  'const studio3d='+(withAi?read('studio3d.js'):'null')+';\n'+
- ['compute','portrait-bearing','portrait-rear','portrait-fit','portrait-group','floor-light','transfer','relight','main','analysis','crop','grid-split','meter','lens','lesson','acr','desk','slides','rig-memory','color-review','review-surface','lighting-search','photographer','review-fit','deep-review','edit-history','tools','vault'].map(f=>read(f+'.js')).join('\n');
+ ['compute','portrait-bearing','portrait-rear','portrait-fit','portrait-group','floor-light','transfer','relight','main','analysis','crop','grid-split','meter','lens','lesson','acr','desk','slides','rig-memory','color-review','review-surface','lighting-search','photographer','review-fit','deep-review','edit-history','tools','vault','context-menu'].map(f=>read(f+'.js')).join('\n');
 new Function(js);
 let html=read('index.tpl').replace('/*CSS*/',()=>read('style.css')+(withAi?read('portrait.css'):'')+read('studio.css')+read('lesson.css')+read('meter.css')+read('crop.css')+read('desk.css')+read('slides.css')+read('finish.css')+read('review.css')+read('vault.css')).replace('/*JS*/',()=>js);
 if(ai)html=html.replace('</body>',()=>bundle()+'</body>').replace('<title>光谱暗房','<title>光谱暗房 AI');

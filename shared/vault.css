@@ -144,3 +144,11 @@
 .v-col-del:hover{opacity:1;color:#ff8ea0;background:rgba(255,100,120,.14)}
 #vaultDialog.v-dragover{outline:2px dashed #4ea1ff;outline-offset:-6px}
 #vaultDialog.v-dragover::after{content:'松开鼠标，立即导入图片 / 视频 / 文件夹或链接到灵感收藏夹';position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1200;padding:14px 24px;border-radius:12px;background:rgba(12,24,44,.94);border:1.5px solid #4ea1ff;color:#eaf4ff;font-size:14px;font-weight:600;pointer-events:none;box-shadow:0 12px 36px rgba(0,0,0,.55)}
+.ls-ctx-menu{position:fixed;z-index:2147483000;min-width:176px;padding:5px;border-radius:11px;background:rgba(15,23,38,.96);backdrop-filter:blur(10px);border:1px solid rgba(110,165,245,.32);box-shadow:0 14px 38px rgba(0,0,0,.58);display:flex;flex-direction:column;gap:2px}
+.ls-ctx-menu[hidden]{display:none}
+.ls-ctx-item{width:100%;text-align:left;padding:7px 11px;border:none;border-radius:7px;background:transparent;color:#e5f0ff;font:12.5px/1.35 inherit;cursor:pointer;white-space:nowrap}
+.ls-ctx-item:hover:not(:disabled){background:rgba(78,161,255,.22);color:#fff}
+.ls-ctx-item.danger{color:#ff8ea0}
+.ls-ctx-item.danger:hover:not(:disabled){background:rgba(255,95,115,.22);color:#ffb3bf}
+.ls-ctx-item:disabled{opacity:.38;cursor:not-allowed}
+.ls-ctx-sep{height:1px;margin:3px 6px;background:rgba(120,165,230,.18)}
