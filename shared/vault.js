@@ -886,6 +886,12 @@ const inspirationVault = (() => {
     const q = state.queue;
     const pendingLinksCount = state.links.filter(x => x.status === 'pending' || x.status === 'failed').length;
     const activeLinksCount = state.links.filter(x => x.status === 'queued' || x.status === 'parsing').length;
+    const doneLinksCount = state.links.filter(x => x.status === 'done' || x.status === 'skipped').length;
+    const failedLinksCount = state.links.filter(x => x.status === 'failed').length;
+    const totalLinksCount = state.links.length;
+    const finishedCount = doneLinksCount + failedLinksCount;
+    const progressPct = totalLinksCount ? Math.round((finishedCount / totalLinksCount) * 100) : 0;
+    const parsingItem = state.links.find(x => x.status === 'parsing');
     const statusLabel = s => ({ pending: '待解析', queued: '排队中', parsing: '解析中…', done: '已收录', skipped: '已存在', failed: '失败' }[s] || s);
     const autoPanel = state.showAuto ? `
       <div class="v-cookie-box v-auto-box">
@@ -904,6 +910,15 @@ const inspirationVault = (() => {
             <button type="button" class="main" data-vact="batchAuto" ${state.busy ? 'disabled' : ''}>提取链接到列表</button>
           </div>
         </div>
+        ${totalLinksCount ? `
+          <div class="v-prog-wrap">
+            <div class="v-prog-head">
+              <span>${parsingItem ? `正在解析：${esc(parsingItem.title || parsingItem.url)}` : activeLinksCount ? `队列排队中（剩余 ${activeLinksCount} 条）` : `列表进度 ${finishedCount} / ${totalLinksCount}（已收录 ${doneLinksCount} · 失败 ${failedLinksCount}）`}</span>
+              <b>${progressPct}%</b>
+            </div>
+            <div class="v-prog-track"><i style="width:${progressPct}%"></i></div>
+          </div>
+        ` : ''}
         <div class="v-q-bar">
           <span>列表共 <b>${state.links.length}</b> 条 · 待解析 <b>${pendingLinksCount}</b> · 进行中 <b>${activeLinksCount}</b> · 已选 <b>${state.selectedLinks.size}</b></span>
           <div class="v-q-ops">

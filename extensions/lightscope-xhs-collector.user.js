@@ -134,24 +134,38 @@
     return added;
   }
 
-  let dotEl, infoEl, msgEl, autoBtn;
+  let dotEl, infoEl, msgEl, autoBtn, progEl, progBar;
   function setNote(t) { if (msgEl) msgEl.textContent = t; }
+  function setProgress(done, total, text) {
+    if (!progEl || !progBar) return;
+    if (!total) { progEl.style.display = 'none'; progBar.style.width = '0%'; return; }
+    progEl.style.display = 'block';
+    progBar.style.width = Math.min(100, Math.round((done / total) * 100)) + '%';
+    if (text) setNote(text);
+  }
   function updateUi() {
     if (dotEl) { dotEl.textContent = connected ? '● 已连本机' : '○ 未连 LightScope'; dotEl.style.color = connected ? '#5ad497' : '#ff9a76'; }
     if (infoEl) infoEl.textContent = `当前：${detectGroupName()} · 已发现 ${discovered.size} 条笔记`;
-    if (autoBtn) autoBtn.textContent = autoWatch ? '自动监听：开' : '自动监听：关';
+    if (autoBtn) autoBtn.textContent = autoWatch ? '自动提取：开' : '自动提取：关';
   }
   async function pushNotes(onlyUnsent = false) {
     scanDom();
     const list = [...discovered.entries()].filter(([k]) => !onlyUnsent || !sentKeys.has(k)).map(([k, v]) => ({ k, ...v }));
-    if (!list.length) { setNote(onlyUnsent ? '暂无新笔记' : '未识别到笔记卡片，可点开群聊或上下滚动'); return; }
-    const col = detectGroupName();
-    try {
-      const res = await gmReq('POST', '/stage-links', { collection: col, items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover })), cookie: document.cookie, autoParse: false });
-      connected = true;
-      for (const it of list) sentKeys.add(it.k);
-      setNote(`已提取 ${res.added ?? res.queued} 条到待解析列表，跳过重复 ${res.skipped} 条（合集：${col}）`);
-    } catch (e) { connected = false; setNote(e.message); }
+    if (!list.length) { setNote(onlyUnsent ? '暂无新笔记' : '未识别到笔记卡片，可点开群聊或上下滚动'); setProgress(0, 0); return; }
+    const col = detectGroupName(), BATCH = 40;
+    let added = 0, skipped = 0, sent = 0;
+    setProgress(0, list.length, `准备推送 ${list.length} 条到「${col}」…`);
+    for (let i = 0; i < list.length; i += BATCH) {
+      const chunk = list.slice(i, i + BATCH);
+      try {
+        const res = await gmReq('POST', '/stage-links', { collection: col, items: chunk.map(({ url, title, author, cover }) => ({ url, title, author, cover })), cookie: document.cookie, autoParse: false });
+        connected = true;
+        for (const it of chunk) sentKeys.add(it.k);
+        sent += chunk.length; added += (res.added ?? res.queued ?? 0); skipped += (res.skipped ?? 0);
+        setProgress(sent, list.length, `推送进度 ${sent} / ${list.length}（新增 ${added} · 跳过 ${skipped}）`);
+      } catch (e) { connected = false; setProgress(sent, list.length, e.message); updateUi(); return; }
+    }
+    setNote(`完成：已提取 ${added} 条到待解析列表，跳过重复 ${skipped} 条（合集：${col}）`);
     updateUi();
   }
   function schedulePush() { clearTimeout(autoTimer); autoTimer = setTimeout(() => { if (autoWatch) pushNotes(true); }, 2000); }
@@ -159,9 +173,9 @@
   window.addEventListener('DOMContentLoaded', () => {
     const box = document.createElement('div');
     box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:266px';
-    box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>★ LightScope 群聊收藏</strong><span id="ls-dot">检测中…</span></div><div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px"></div><div style="display:flex;gap:6px"><button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px;font-weight:600;cursor:pointer">提取到列表</button><button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动提取：关</button></div><div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5"></div>`;
+    box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>★ LightScope 群聊收藏</strong><span id="ls-dot">检测中…</span></div><div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px"></div><div style="display:flex;gap:6px"><button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px;font-weight:600;cursor:pointer">提取到列表</button><button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动提取：关</button></div><div id="ls-prog" style="display:none;margin-top:7px"><div style="height:6px;background:#1c2940;border-radius:999px;overflow:hidden"><div id="ls-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#3a8dff,#5ad497);transition:width .2s ease"></div></div></div><div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5"></div>`;
     document.body.appendChild(box);
-    dotEl = box.querySelector('#ls-dot'); infoEl = box.querySelector('#ls-info'); msgEl = box.querySelector('#ls-msg'); autoBtn = box.querySelector('#ls-auto');
+    dotEl = box.querySelector('#ls-dot'); infoEl = box.querySelector('#ls-info'); msgEl = box.querySelector('#ls-msg'); autoBtn = box.querySelector('#ls-auto'); progEl = box.querySelector('#ls-prog'); progBar = box.querySelector('#ls-prog-bar');
     box.querySelector('#ls-sync').onclick = () => pushNotes(false);
     autoBtn.onclick = () => { autoWatch = !autoWatch; localStorage.setItem('ls_xhs_auto', autoWatch ? '1' : '0'); updateUi(); if (autoWatch) pushNotes(true); };
     const ping = () => gmReq('GET', '/ping').then(() => { connected = true; updateUi(); }).catch(() => { connected = false; updateUi(); });

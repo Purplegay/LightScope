@@ -122,3 +122,8 @@
 .v-lnk-url a:hover{text-decoration:underline}
 .v-lnk-ops{display:flex;gap:4px;flex-shrink:0}
 .v-lnk-ops button{padding:4px 8px;font-size:11.5px}
+.v-prog-wrap{margin-top:8px}
+.v-prog-head{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:11.5px;color:#b8d0ec;margin-bottom:4px}
+.v-prog-head span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-prog-track{height:7px;background:#162236;border-radius:999px;overflow:hidden;border:1px solid #243754}
+.v-prog-track i{display:block;height:100%;background:linear-gradient(90deg,#3a8dff,#5ad497);transition:width .25s ease}

@@ -160,7 +160,6 @@
 
   async function pushNotes(onlyUnsent = false) {
     scanDom();
-    // 等待 MAIN world 的 Vue 扫描回传（约 80ms）
     await new Promise(r => setTimeout(r, 120));
     const list = [];
     for (const [k, item] of discovered.entries()) {
@@ -169,23 +168,34 @@
     }
     if (!list.length) {
       setNote(onlyUnsent ? '暂无新分享的笔记' : '当前页面暂未识别到笔记卡片，可点开群聊或上下滚动加载');
+      setProgress(0, 0);
       return;
     }
     const group = detectGroupName();
-    setNote(`正在推送 ${list.length} 条到「${group}」…`);
-    const res = await sendMsg({
-      type: 'collect',
-      collection: group,
-      items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover }))
-    });
-    if (res.ok) {
+    const BATCH = 40;
+    let totalAdded = 0, totalSkipped = 0, sent = 0;
+    setProgress(0, list.length, `准备推送 ${list.length} 条到「${group}」…`);
+    for (let i = 0; i < list.length; i += BATCH) {
+      const chunk = list.slice(i, i + BATCH);
+      const res = await sendMsg({
+        type: 'collect',
+        collection: group,
+        items: chunk.map(({ url, title, author, cover }) => ({ url, title, author, cover }))
+      });
+      if (!res.ok) {
+        connected = false;
+        setProgress(sent, list.length, `推送中断 (${sent}/${list.length})：${res.error || '请确认 LightScope.exe 正在运行'}`);
+        updatePanel();
+        return;
+      }
       connected = true;
-      for (const it of list) sentKeys.add(it.k);
-      setNote(`已提取 ${res.data.added ?? res.data.queued} 条到待解析列表，跳过重复 ${res.data.skipped} 条（合集：${group}）`);
-    } else {
-      connected = false;
-      setNote('推送失败：' + (res.error || '请确认 LightScope.exe 正在运行'));
+      for (const it of chunk) sentKeys.add(it.k);
+      sent += chunk.length;
+      totalAdded += (res.data.added ?? res.data.queued ?? 0);
+      totalSkipped += (res.data.skipped ?? 0);
+      setProgress(sent, list.length, `推送进度 ${sent} / ${list.length}（新增 ${totalAdded} · 跳过 ${totalSkipped}）`);
     }
+    setNote(`完成：已提取 ${totalAdded} 条到待解析列表，跳过重复 ${totalSkipped} 条（合集：${group}）`);
     updatePanel();
   }
 
@@ -209,6 +219,11 @@
       <button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动提取：关</button>
       <button id="ls-ck" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer" title="同步完整小红书登录态到本机 LightScope">同步Cookie</button>
     </div>
+    <div id="ls-prog" style="display:none;margin-top:7px">
+      <div style="height:6px;background:#1c2940;border-radius:999px;overflow:hidden">
+        <div id="ls-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#3a8dff,#5ad497);transition:width .2s ease"></div>
+      </div>
+    </div>
     <div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5;word-break:break-all"></div>
   `;
   document.documentElement.appendChild(box);
@@ -216,9 +231,19 @@
   const dotEl = box.querySelector('#ls-dot');
   const infoEl = box.querySelector('#ls-info');
   const msgEl = box.querySelector('#ls-msg');
+  const progEl = box.querySelector('#ls-prog');
+  const progBar = box.querySelector('#ls-prog-bar');
   const autoBtn = box.querySelector('#ls-auto');
 
   function setNote(t) { if (msgEl) msgEl.textContent = t; }
+  function setProgress(done, total, text) {
+    if (!progEl || !progBar) return;
+    if (!total) { progEl.style.display = 'none'; progBar.style.width = '0%'; return; }
+    progEl.style.display = 'block';
+    const pct = Math.min(100, Math.round((done / total) * 100));
+    progBar.style.width = pct + '%';
+    if (text) setNote(text);
+  }
   function updatePanel() {
     if (dotEl) {
       dotEl.textContent = connected ? '● 已连本机' : '○ 未连 LightScope';
