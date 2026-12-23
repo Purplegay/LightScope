@@ -884,8 +884,10 @@ const inspirationVault = (() => {
     ` : '';
 
     const q = state.queue;
-    const pendingLinksCount = state.links.filter(x => x.status === 'pending' || x.status === 'failed').length;
-    const activeLinksCount = state.links.filter(x => x.status === 'queued' || x.status === 'parsing').length;
+    const queueRunning = !!(q && (q.pending > 0 || q.active || q.cooldownSeconds > 0));
+    const staleCount = queueRunning ? 0 : state.links.filter(x => x.status === 'queued' || x.status === 'parsing').length;
+    const pendingLinksCount = state.links.filter(x => x.status === 'pending' || x.status === 'failed').length + staleCount;
+    const activeLinksCount = queueRunning ? state.links.filter(x => x.status === 'queued' || x.status === 'parsing').length : 0;
     const doneLinksCount = state.links.filter(x => x.status === 'done' || x.status === 'skipped').length;
     const failedLinksCount = state.links.filter(x => x.status === 'failed').length;
     const totalLinksCount = state.links.length;
@@ -1066,7 +1068,8 @@ const inspirationVault = (() => {
         render();
       }
       else if (act === 'lnkAll') {
-        state.selectedLinks = new Set(state.links.filter(x => x.status === 'pending' || x.status === 'failed').map(x => x.id));
+        const qRun = !!(state.queue && (state.queue.pending > 0 || state.queue.active || state.queue.cooldownSeconds > 0));
+        state.selectedLinks = new Set(state.links.filter(x => x.status === 'pending' || x.status === 'failed' || (!qRun && (x.status === 'queued' || x.status === 'parsing'))).map(x => x.id));
         render();
       }
       else if (act === 'lnkNone') { state.selectedLinks = new Set(); render(); }

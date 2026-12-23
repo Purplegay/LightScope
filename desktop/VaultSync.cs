@@ -58,9 +58,30 @@ sealed partial class VaultHost {
     TcpListener? bridgeListener;
 
     void StartSyncServices(bool enableBridge) {
+        RecoverStaleLinks();
         _ = Task.Run(() => RunCollectWorkerAsync(syncStop.Token));
         _ = Task.Run(() => RunInboxWatcherAsync(syncStop.Token));
         if (enableBridge) StartLocalBridge();
+    }
+
+    // 启动自愈：把上次退出/中断遗留在 links.json 中的 queued / parsing 复位为 pending，防止卡死无法继续解析
+    void RecoverStaleLinks() {
+        gate.Wait();
+        try {
+            var links = LoadLinksUnsafe();
+            bool changed = false;
+            foreach (var n in links) {
+                var o = n?.AsObject();
+                if (o == null) continue;
+                string st = o["status"]?.GetValue<string>() ?? "";
+                if (st is "queued" or "parsing") {
+                    o["status"] = "pending";
+                    o["message"] = "待解析（已自动恢复）";
+                    changed = true;
+                }
+            }
+            if (changed) SaveLinksUnsafe(links);
+        } catch { } finally { gate.Release(); }
     }
 
     void DisposeSyncServices() {
@@ -323,6 +344,9 @@ sealed partial class VaultHost {
         bool allPending = req["allPending"]?.GetValue<bool>() == true;
         var idSet = req["ids"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
 
+        bool queueIdle;
+        lock (queueLock) queueIdle = collectQueue.IsEmpty && activeTask == null;
+
         var toQueue = new List<CollectTask>();
         JsonArray linksSnapshot;
         await gate.WaitAsync(ct);
@@ -333,7 +357,9 @@ sealed partial class VaultHost {
                 if (o == null) continue;
                 string lid = o["id"]?.GetValue<string>() ?? "";
                 string st = o["status"]?.GetValue<string>() ?? "pending";
-                bool match = allPending ? (st is "pending" or "failed") : idSet.Contains(lid);
+                bool match = allPending
+                    ? (st is "pending" or "failed" || (queueIdle && st is "queued" or "parsing"))
+                    : idSet.Contains(lid);
                 if (!match) continue;
                 string url = o["url"]?.GetValue<string>() ?? "";
                 string key = o["key"]?.GetValue<string>() ?? CanonicalKey(url);
