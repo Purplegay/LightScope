@@ -960,6 +960,9 @@ sealed partial class VaultHost : IDisposable {
     }
 
     async Task<ParsedPost> ParseGenericImageOrPageAsync(string url, string cookie, CancellationToken ct) {
+        if (url.Contains("xhscdn.com", StringComparison.OrdinalIgnoreCase)) {
+            return new ParsedPost("xhs", url, "https://www.xiaohongshu.com/", "小红书图片", "小红书", new List<string> { url }, null);
+        }
         string cleanName = "网页视频";
         try { cleanName = Path.GetFileNameWithoutExtension(new Uri(url).AbsolutePath); } catch { }
         if (string.IsNullOrWhiteSpace(cleanName)) cleanName = "网络素材";

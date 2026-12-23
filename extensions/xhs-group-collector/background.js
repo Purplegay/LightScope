@@ -3,9 +3,17 @@ const BRIDGE = 'http://127.0.0.1:47892/api/vault';
 
 async function readDomainCookieHeader(domain) {
   try {
-    const list = await chrome.cookies.getAll({ domain });
-    if (!list || !list.length) return '';
-    return list.map(c => `${c.name}=${c.value}`).join('; ');
+    const url = domain === 'bilibili.com' ? 'https://www.bilibili.com/' : 'https://www.xiaohongshu.com/';
+    const [byUrl, byDom] = await Promise.all([
+      chrome.cookies.getAll({ url }).catch(() => []),
+      chrome.cookies.getAll({ domain }).catch(() => [])
+    ]);
+    const map = new Map();
+    for (const c of [...byDom, ...byUrl]) {
+      if (c?.name) map.set(c.name, c.value);
+    }
+    if (!map.size) return '';
+    return [...map.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
   } catch {
     return '';
   }

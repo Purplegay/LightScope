@@ -700,8 +700,8 @@ sealed partial class VaultHost {
             try {
                 if (imgIdx > 1) await Task.Delay(Random.Shared.Next(300, 650), ct);
                 var (bytes, ext) = await DownloadBytesAsync(imgUrl, post.Referer, cookie, ct);
-                // 排除极小占位图 / 图标（< 6KB）
-                if (bytes.Length < 6144) continue;
+                // 排除极小占位图 / 坏图（< 2KB）
+                if (bytes.Length < 2048) continue;
                 string id = "i_" + NewId();
                 string file = id + ext;
                 await File.WriteAllBytesAsync(Path.Combine(mediaDir, file), bytes, ct);
