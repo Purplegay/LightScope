@@ -52,6 +52,9 @@ sealed partial class VaultHost {
     readonly List<QueueLogEntry> recentLogs = new();
     CollectTask? activeTask;
     int totalDone, totalSkipped, totalFailed;
+    int intervalSeconds = 6; // 默认 6 秒（实际带随机抖动 5–9 秒），防小红书风控
+    int cooldownSecondsLeft;
+    int batchProcessed;
     TcpListener? bridgeListener;
 
     void StartSyncServices(bool enableBridge) {
@@ -135,6 +138,8 @@ sealed partial class VaultHost {
                 ["skipped"] = totalSkipped,
                 ["failed"] = failedTasks.Count,
                 ["totalFailed"] = totalFailed,
+                ["intervalSeconds"] = intervalSeconds,
+                ["cooldownSeconds"] = cooldownSecondsLeft,
                 ["bridgePort"] = BridgePortActive,
                 ["inboxDir"] = inboxDir,
                 ["logs"] = new JsonArray(recentLogs.Take(25).Select(l => (JsonNode)new JsonObject {
@@ -433,6 +438,15 @@ sealed partial class VaultHost {
                 ["queue"] = BuildQueueSnapshot()
             }.ToJsonString())));
         }
+        if (action == "set-interval") {
+            int sec = Math.Clamp(req?["seconds"]?.GetValue<int>() ?? 6, 2, 60);
+            lock (queueLock) intervalSeconds = sec;
+            return Task.FromResult((200, Encoding.UTF8.GetBytes(new JsonObject {
+                ["ok"] = true,
+                ["intervalSeconds"] = sec,
+                ["queue"] = BuildQueueSnapshot()
+            }.ToJsonString())));
+        }
         if (action == "clear-logs") {
             lock (queueLock) {
                 recentLogs.Clear();
@@ -572,9 +586,24 @@ sealed partial class VaultHost {
                     pendingKeys.Remove(task.Key);
                 }
             }
-            // 队列限速：连续抓取时保持 2.2s 间隔，降低触发平台风控的概率
+            // 队列防风控限速：按可配置基础间隔叠加随机抖动（0.85x–1.45x），每满 15 条额外长冷却 12–18 秒
             if (!collectQueue.IsEmpty) {
-                try { await Task.Delay(2200, ct); } catch (OperationCanceledException) { break; }
+                int baseSec;
+                int doneBatch;
+                lock (queueLock) {
+                    baseSec = intervalSeconds;
+                    doneBatch = ++batchProcessed;
+                }
+                int waitMs = Random.Shared.Next((int)(baseSec * 850), (int)(baseSec * 1450) + 1);
+                if (doneBatch % 15 == 0) waitMs += Random.Shared.Next(12000, 18000);
+                int secs = Math.Max(1, (int)Math.Ceiling(waitMs / 1000.0));
+                for (int rem = secs; rem > 0 && !ct.IsCancellationRequested; rem--) {
+                    lock (queueLock) cooldownSecondsLeft = rem;
+                    try { await Task.Delay(1000, ct); } catch (OperationCanceledException) { break; }
+                }
+                lock (queueLock) cooldownSecondsLeft = 0;
+            } else {
+                lock (queueLock) { cooldownSecondsLeft = 0; batchProcessed = 0; }
             }
         }
     }
@@ -634,6 +663,7 @@ sealed partial class VaultHost {
         var distinctImgs = post.ImageUrls.Where(u => !IsJunkMediaUrl(u)).Distinct().Take(12).ToList();
         foreach (var imgUrl in distinctImgs) {
             try {
+                if (imgIdx > 1) await Task.Delay(Random.Shared.Next(300, 650), ct);
                 var (bytes, ext) = await DownloadBytesAsync(imgUrl, post.Referer, cookie, ct);
                 // 排除极小占位图 / 图标（< 6KB）
                 if (bytes.Length < 6144) continue;

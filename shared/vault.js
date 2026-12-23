@@ -913,7 +913,7 @@ const inspirationVault = (() => {
         ${totalLinksCount ? `
           <div class="v-prog-wrap">
             <div class="v-prog-head">
-              <span>${parsingItem ? `正在解析：${esc(parsingItem.title || parsingItem.url)}` : activeLinksCount ? `队列排队中（剩余 ${activeLinksCount} 条）` : `列表进度 ${finishedCount} / ${totalLinksCount}（已收录 ${doneLinksCount} · 失败 ${failedLinksCount}）`}</span>
+              <span>${parsingItem ? `正在解析：${esc(parsingItem.title || parsingItem.url)}` : q?.cooldownSeconds ? `防风控冷却等待 ${q.cooldownSeconds}s（剩余 ${activeLinksCount} 条）…` : activeLinksCount ? `队列排队中（剩余 ${activeLinksCount} 条）` : `列表进度 ${finishedCount} / ${totalLinksCount}（已收录 ${doneLinksCount} · 失败 ${failedLinksCount}）`}</span>
               <b>${progressPct}%</b>
             </div>
             <div class="v-prog-track"><i style="width:${progressPct}%"></i></div>
@@ -922,6 +922,11 @@ const inspirationVault = (() => {
         <div class="v-q-bar">
           <span>列表共 <b>${state.links.length}</b> 条 · 待解析 <b>${pendingLinksCount}</b> · 进行中 <b>${activeLinksCount}</b> · 已选 <b>${state.selectedLinks.size}</b></span>
           <div class="v-q-ops">
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb6d4">间隔
+              <select id="vaultIntervalSel" style="padding:3px 6px;font-size:11.5px;background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:6px">
+                ${[3, 6, 10, 15, 25].map(s => `<option value="${s}"${(q?.intervalSeconds || 6) === s ? ' selected' : ''}>${s}s±随机</option>`).join('')}
+              </select>
+            </label>
             <button type="button" data-vact="lnkAll">全选待解析</button>
             <button type="button" data-vact="lnkNone">取消选择</button>
             <button type="button" class="main" data-vact="lnkParseSel" ${state.selectedLinks.size ? '' : 'disabled'}>解析已选 (${state.selectedLinks.size})</button>
@@ -1012,6 +1017,18 @@ const inspirationVault = (() => {
 
     const searchEl = body.querySelector('#vaultSearch');
     if (searchEl) searchEl.oninput = e => { state.search = e.target.value; render(); };
+    const intSel = body.querySelector('#vaultIntervalSel');
+    if (intSel) intSel.onchange = async e => {
+      const seconds = Number(e.target.value) || 6;
+      try {
+        const r = await fetch(apiBase() + 'queue-action', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set-interval', seconds })
+        });
+        const res = await r.json();
+        if (res.ok) { state.queue = res.queue || state.queue; toast(`已调整抓取间隔为 ${seconds}s（带随机抖动防风控）`); }
+      } catch {}
+    };
   }
 
   function bindDialog() {
