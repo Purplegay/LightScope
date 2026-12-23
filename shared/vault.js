@@ -1066,6 +1066,21 @@ const inspirationVault = (() => {
   }
 
   // ==================== 渲染 UI ====================
+  function lightboxItems(list) {
+    const src = list || filteredItems();
+    if (state.viewMode === 'expanded' && !state.expandedGroup) {
+      const byGroup = new Map();
+      for (const it of src) {
+        if (!byGroup.has(it.groupId)) byGroup.set(it.groupId, []);
+        byGroup.get(it.groupId).push(it);
+      }
+      const ordered = [];
+      for (const arr of byGroup.values()) ordered.push(...arr);
+      return ordered;
+    }
+    return src;
+  }
+
   function render() {
     if (!dialogEl) return;
     const body = dialogEl.querySelector('#vaultRoot');
@@ -1498,16 +1513,17 @@ const inspirationVault = (() => {
       </div>
       ${(() => {
         if (!state.lightboxId) return '';
-        const lbIdx = items.findIndex(x => x.id === state.lightboxId);
+        const lbList = lightboxItems(items);
+        const lbIdx = lbList.findIndex(x => x.id === state.lightboxId);
         if (lbIdx < 0) return '';
-        const cur = items[lbIdx];
-        const prevId = lbIdx > 0 ? items[lbIdx - 1].id : '';
-        const nextId = lbIdx < items.length - 1 ? items[lbIdx + 1].id : '';
+        const cur = lbList[lbIdx];
+        const prevId = lbIdx > 0 ? lbList[lbIdx - 1].id : '';
+        const nextId = lbIdx < lbList.length - 1 ? lbList[lbIdx + 1].id : '';
         return `
           <div class="v-lightbox" data-vact="closeLightbox">
             <div class="v-lb-box">
               <div class="v-lb-top">
-                <b>${esc(cur.title || '灵感预览')} (${lbIdx + 1} / ${items.length})</b>
+                <b>${esc(cur.title || '灵感预览')} (${lbIdx + 1} / ${lbList.length})</b>
                 <span>@${esc(cur.author || '未知')}${cur.analysis ? ` · 光比 ${esc(cur.analysis.ratio)} · ${esc(cur.analysis.lightCat)} · ${esc(cur.analysis.colorCat)}` : ''}</span>
                 <button type="button" data-vact="closeLightbox">× 关闭</button>
               </div>
@@ -1672,7 +1688,7 @@ const inspirationVault = (() => {
     });
     dialogEl.addEventListener('keydown', e => {
       if (!state.lightboxId) return;
-      const items = filteredItems();
+      const items = lightboxItems();
       const idx = items.findIndex(x => x.id === state.lightboxId);
       if (e.key === 'ArrowLeft' && idx > 0) { e.preventDefault(); state.lightboxId = items[idx - 1].id; render(); }
       else if (e.key === 'ArrowRight' && idx >= 0 && idx < items.length - 1) { e.preventDefault(); state.lightboxId = items[idx + 1].id; render(); }
@@ -1728,7 +1744,7 @@ const inspirationVault = (() => {
       else if (act === 'qClear') queueAction('clear-logs');
       else if (act === 'openLightbox' && val) { state.lightboxId = val; render(); }
       else if (act === 'lbDelete' && val) {
-        const curList = filteredItems();
+        const curList = lightboxItems();
         const idx = curList.findIndex(x => x.id === val);
         const nextItem = curList[idx + 1] || curList[idx - 1] || null;
         state.lightboxId = nextItem ? nextItem.id : null;
