@@ -219,6 +219,60 @@ const gridSplitter=(()=>{
    return {irregular:true,count:rects.length,label:`智能不规则 ${rects.length} 图拼贴`,rects};
  }
 
+ // 检测不等高/不等宽的无缝多联拼图（如电影感“小-大-小”无缝三联，至少 2 条像素级刀锋尖峰）
+ function detectUnevenSeamless(img,p){
+   const {width:w,height:h}=img;
+   const scanAxis=(edge,cov,len,horizontal)=>{
+     const margin=Math.max(28,Math.round(len*.12));
+     const minGap=Math.max(44,Math.round(len*.15));
+     const bgLo=Math.max(6,Math.round(len*.045)),bgHi=Math.max(12,Math.round(len*.11));
+     const cands=[];
+     for(let i=margin;i<=len-margin;i++){
+       const e=edge[i];
+       if(e<15||e<edge[i-1]||e<edge[i+1])continue;
+       if(cov[i]<.36)continue;
+       const sideMax=Math.max(i>=4?edge[i-3]:0,i+3<len?edge[i+3]:0);
+       const peak=e/Math.max(4,sideMax);
+       if(peak<2.6)continue;
+       const bg=[];
+       for(let k=Math.max(1,i-bgHi);k<=Math.min(len-1,i-bgLo);k++)bg.push(edge[k]);
+       for(let k=Math.max(1,i+bgLo);k<=Math.min(len-1,i+bgHi);k++)bg.push(edge[k]);
+       bg.sort((a,b)=>a-b);
+       const med=bg.length?bg[bg.length>>1]:6;
+       const ratio=e/Math.max(2.5,med);
+       if(ratio<2.3)continue;
+       cands.push({pos:i,edge:e,cov:cov[i],ratio,peak,score:ratio*.8+peak*.7+cov[i]*1.5});
+     }
+     if(cands.length<2)return null;
+     // 按得分降序做非极大值抑制，最多取 4 条互距 >= minGap 的接缝
+     cands.sort((a,b)=>b.score-a.score);
+     const picked=[];
+     for(const c of cands){
+       if(picked.some(x=>Math.abs(x.pos-c.pos)<minGap))continue;
+       picked.push(c);
+       if(picked.length>=4)break;
+     }
+     if(picked.length<2)return null;
+     const hasStrong=picked.some(c=>c.edge>=20&&c.cov>=.50&&c.ratio>=3.0);
+     const avgPeak=picked.reduce((s,c)=>s+c.peak,0)/picked.length;
+     if(!hasStrong&&avgPeak<3.5)return null;
+     picked.sort((a,b)=>a.pos-b.pos);
+     const cuts=[0,...picked.map(c=>c.pos),len];
+     const rects=[];
+     for(let k=0;k<cuts.length-1;k++){
+       const a=cuts[k]+(k>0?1:0),b=cuts[k+1]-(k<cuts.length-2?1:0);
+       if(b-a<36)return null;
+       rects.push(horizontal?[0,a,w,b]:[a,0,b,h]);
+     }
+     const totalScore=picked.reduce((s,c)=>s+c.score,0)/picked.length;
+     return {irregular:true,count:rects.length,label:`${horizontal?'不等高':'不等宽'}无缝 ${rects.length} 联拼图`,rects,score:totalScore};
+   };
+   const hy=scanAxis(p.rowEdge,p.rowCov,h,true);
+   const hx=scanAxis(p.colEdge,p.colCov,w,false);
+   if(hy&&hx)return hy.score>=hx.score?hy:hx;
+   return hy||hx||null;
+ }
+
  function detect(img){
    if(!img||img.width<160||img.height<160)return null;
    const p=axisProfiles(img);
@@ -244,7 +298,9 @@ const gridSplitter=(()=>{
      }
    }
    if(best)return best;
-   return detectIrregular(img);
+   const irreg=detectIrregular(img);
+   if(irreg)return irreg;
+   return detectUnevenSeamless(img,p);
  }
 
  function buildRects(img,cols,rows,detected){
