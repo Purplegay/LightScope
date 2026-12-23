@@ -77,10 +77,12 @@ const gridSplitter=(()=>{
        seamStart=seamBest;seamEnd=seamBest;
        while(seamStart>2&&std[seamStart-1]<10&&seamBest-seamStart<len*.04)seamStart--;
        while(seamEnd<len-2&&std[seamEnd+1]<10&&seamEnd-seamBest<len*.04)seamEnd++;
-       // Verify content exists on both sides of the seam
-       const lCheck=Math.max(1,seamStart-Math.max(4,Math.round(len*.03)));
-       const rCheck=Math.min(len-1,seamEnd+Math.max(4,Math.round(len*.03)));
-       if(std[lCheck]>14&&std[rCheck]>14)isSeam=true;
+       // 检查左右两个格子内部区域（最多半格宽）是否各自存在真实主体内容，适配白棚/纯色背景留白较宽的人像九宫格
+       const halfCell=Math.max(8,Math.round(len/(count*2)));
+       let lMax=0,rMax=0;
+       for(let i=Math.max(1,seamStart-halfCell);i<Math.max(1,seamStart-1);i++)if(std[i]>lMax)lMax=std[i];
+       for(let i=Math.min(len-1,seamEnd+2);i<=Math.min(len-1,seamEnd+halfCell);i++)if(std[i]>rMax)rMax=std[i];
+       if(lMax>14&&rMax>14)isSeam=true;
      }
      // 2. Check sharp full-span seamless gradient step
      let bestPos=expected,bestEdge=0;
