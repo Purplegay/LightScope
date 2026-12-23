@@ -873,6 +873,31 @@ const inspirationVault = (() => {
     }
   }
 
+  async function clearEmptyCollections() {
+    const colCounts = countBy(it => it.collection || '');
+    const empties = state.collections.filter(c => !(colCounts.get(c) || 0));
+    if (!empties.length) { toast('当前没有空合集'); return; }
+    if (!confirm(`确定一键清空全部 ${empties.length} 个空合集？（有图的合集不受影响）`)) return;
+    await fetch(apiBase() + 'update-meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clearEmptyCollections: true })
+    });
+    // 兼容未重启的旧后端：顺手逐条补删
+    for (const name of empties) {
+      await fetch(apiBase() + 'update-meta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deleteCollection: name })
+      });
+    }
+    if (state.filterType === 'collection' && empties.includes(state.filterValue)) {
+      state.filterType = 'all'; state.filterValue = '';
+    }
+    await loadList();
+    toast(`已清空 ${empties.length} 个空合集`);
+  }
+
   async function deleteCollection(name) {
     if (!name) return;
     if (!confirm(`确定删除合集「${name}」？（该合集内的图片会保留，仅取消合集归类）`)) return;
@@ -1004,7 +1029,7 @@ const inspirationVault = (() => {
           ${topAuthors.length ? topAuthors.map(([a, cnt]) => `<button class="v-nav${activeClass('author', a)}" data-vact="filter" data-ft="author" data-fv="${esc(a)}"><span>${esc(a)}</span><b>${cnt}</b></button>`).join('') : '<div class="v-empty-mini">暂无作者</div>'}
         </div>
         <div class="v-side-block">
-          <div class="v-side-title">自定义审美合集 <button class="v-mini-add" data-vact="addCol" title="新建合集">+</button></div>
+          <div class="v-side-title">自定义审美合集 <span style="display:inline-flex;gap:4px"><button class="v-mini-add" data-vact="clearEmptyCols" title="一键清空所有 0 张的空合集" style="width:auto;padding:0 6px;font-size:11px">清零</button><button class="v-mini-add" data-vact="addCol" title="新建合集">+</button></span></div>
           ${state.collections.map(c => `<div class="v-col-row"><button class="v-nav${activeClass('collection', c)}" data-vact="filter" data-ft="collection" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colCounts.get(c) || 0}</b></button><button class="v-col-del" data-vact="delCol" data-val="${esc(c)}" title="删除合集「${esc(c)}」">×</button></div>`).join('')}
         </div>
       </aside>
@@ -1485,6 +1510,7 @@ const inspirationVault = (() => {
       else if (act === 'clearCk') clearCookie(val);
       else if (act === 'addCol') addCollection();
       else if (act === 'delCol') deleteCollection(val);
+      else if (act === 'clearEmptyCols') clearEmptyCollections();
       else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
       else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
       else if (act === 'openGroup') { state.expandedGroup = val; render(); }

@@ -698,6 +698,18 @@ sealed partial class VaultHost : IDisposable {
                     }
                 }
             }
+            if (req["clearEmptyCollections"]?.GetValue<bool>() == true) {
+                var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var node in vault["items"]!.AsArray()) {
+                    string c = (node?["collection"]?.GetValue<string>() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(c)) used.Add(c);
+                }
+                var cols = vault["collections"]!.AsArray();
+                for (int i = cols.Count - 1; i >= 0; i--) {
+                    string c = (cols[i]?.GetValue<string>() ?? "").Trim();
+                    if (!used.Contains(c)) { cols.RemoveAt(i); changed = true; }
+                }
+            }
             if (changed) SaveVaultUnsafe(vault);
             return (200, Encoding.UTF8.GetBytes("{\"ok\":true}"));
         } finally { gate.Release(); }
