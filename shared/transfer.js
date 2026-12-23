@@ -73,6 +73,31 @@ const colorTransfer=(()=>{
      clamp((gb+17)/12)*clamp((rg*.92+24-gb)/22)*clamp((r*.57-rg)/34)*clamp((r*.68-r+b)/35);
  }
  const temperature=(r,g,b)=>clamp(round((r-b)*.55+(g-b)*.45),-96,96);
+ // 6-sector soft hue weights (Red 0, Yellow 60, Green 120, Cyan 180, Blue 240, Magenta 300).
+ // Returns [sectorA, weightA, sectorB, weightB] without allocating when writing into out array.
+ function hueSectors(r,g,b,out){
+   const hi=r>g?(r>b?r:b):(g>b?g:b),lo=r<g?(r<b?r:b):(g<b?g:b),d=hi-lo;
+   if(d<4){out[0]=0;out[1]=0;out[2]=0;out[3]=0;return}
+   let h=hi===r?(g-b)/d:hi===g?2+(b-r)/d:4+(r-g)/d;
+   if(h<0)h+=6;
+   const a=Math.floor(h)%6,f=h-Math.floor(h);
+   out[0]=a;out[1]=1-f;out[2]=(a+1)%6;out[3]=f;
+ }
+ // Deterministic triangular-PDF dither in [-0.5, 0.5] to suppress 8-bit banding on gradients.
+ function tpdf(i){
+   let x=Math.imul(i^0x9e3779b9,0x85ebca6b);
+   x=Math.imul(x^(x>>>13),0xc2b2ae35);
+   const h=x^(x>>>16);
+   return (((h&0xff)-((h>>>8)&0xff))/510);
+ }
+ // Softly scale chroma residuals into [0,255] around target luminance yt to avoid hue skew on clipping.
+ function gamutFit(yt,dr,dg,db){
+   let s=1;
+   if(dr>0&&yt+dr>255)s=Math.min(s,(255-yt)/dr);else if(dr<0&&yt+dr<0)s=Math.min(s,-yt/dr);
+   if(dg>0&&yt+dg>255)s=Math.min(s,(255-yt)/dg);else if(dg<0&&yt+dg<0)s=Math.min(s,-yt/dg);
+   if(db>0&&yt+db>255)s=Math.min(s,(255-yt)/db);else if(db<0&&yt+db<0)s=Math.min(s,-yt/db);
+   return s>0?s:0;
+ }
  function split(hist){
    // Soft two-centroid clustering on the red/yellow to blue axis.
    let cool=-20,warm=20;
@@ -107,8 +132,11 @@ const colorTransfer=(()=>{
    if(hit?.key===key)return hit;
    const [l,t,right,bottom]=rect||[0,0,img.width,img.height],width=right-l,n=width*(bottom-t);
    const mask=masks.get(img),d=img.data,temper=new Float64Array(193);
-   const groups=centers.map(()=>Array.from({length:8},()=>({n:0,r:0,g:0,b:0})));
+   // Groups: 0=all, 1=neutral, 2=cool, 3=warm, 4=skin, 5=bg, 6=hair, 7=cloth, 8..13=6 hue sectors.
+   const groups=centers.map(()=>Array.from({length:14},()=>({n:0,r:0,g:0,b:0})));
    const hist=Array.from({length:4},()=>new Uint32Array(256));
+   const fgHist=mask?.background?new Float64Array(256):null;
+   let fgMass=0;
    // A bounded stratified sample keeps a large set of references inexpensive.
    const count=Math.min(196608,n),sample=new Uint32Array(count);
    let totalChroma=0,vivid=0,ux=0,uy=0,mass=0;
@@ -127,8 +155,9 @@ const colorTransfer=(()=>{
      const temp=temperature(r,g,b);
      if(Math.abs(temp)>=4)temper[96+temp]++;
    }
-   const warm=split(temper);
+   const warm=split(temper),hs=new Float32Array(4);
    function add(bin,w,r,g,b){
+     if(w<=0)return;
      bin.n+=w;bin.r+=w*r;bin.g+=w*g;bin.b+=w*b;
    }
    for(const j of sample){
@@ -137,51 +166,81 @@ const colorTransfer=(()=>{
      const bins=groups[zone[k]];
      add(bins[0],1,r,g,b);
      bins[0].sumY=(bins[0].sumY||0)+k;
-     const skin=skinAt(mask,i%img.width,Math.floor(i/img.width),r,g,b);
+     const x=i%img.width,y=Math.floor(i/img.width);
+     const skin=skinAt(mask,x,y,r,g,b);
      const color=clamp((Math.max(r,g,b)-Math.min(r,g,b)-4)/26);
      const heat=warm[96+temperature(r,g,b)];
      add(bins[1],(1-skin)*(1-color),r,g,b);
      add(bins[2],(1-skin)*color*(1-heat),r,g,b);
      add(bins[3],(1-skin)*color*heat,r,g,b);
      add(bins[4],skin,r,g,b);
+     if(color>0&&skin<1){
+       hueSectors(r,g,b,hs);
+       const cw=(1-skin)*color;
+       add(bins[8+hs[0]],cw*hs[1],r,g,b);
+       add(bins[8+hs[2]],cw*hs[3],r,g,b);
+     }
      if(mask?.background){
-       const x=i%img.width,y=Math.floor(i/img.width);
-       add(bins[5],probability(mask,mask.background,x,y),r,g,b);
-       add(bins[6],probability(mask,mask.hair,x,y),r,g,b);
-       add(bins[7],probability(mask,mask.cloth,x,y),r,g,b);
+       const bg=probability(mask,mask.background,x,y);
+       const hr=probability(mask,mask.hair,x,y);
+       const cl=probability(mask,mask.cloth,x,y);
+       add(bins[5],bg,r,g,b);
+       add(bins[6],hr,r,g,b);
+       add(bins[7],cl,r,g,b);
+       const fg=clamp(1-bg);
+       if(fg>0){fgHist[k]+=fg;fgMass+=fg}
      }
    }
    for(const row of groups)for(const v of row)if(v.n)v.rgb=[v.r/v.n,v.g/v.n,v.b/v.n];
-   const p={key,mask,hist,groups,count,warm,totalChroma,vivid,direction:Math.hypot(ux,uy)/(mass||1)};
+   const p={key,mask,hist,fgHist,fgMass,fgShare:fgMass/(count||1),groups,count,warm,totalChroma,vivid,direction:Math.hypot(ux,uy)/(mass||1)};
    profiles.set(img,p);return p;
  }
  // Corresponding percentiles produce monotone points even when source values repeat.
  // Interpolate the offsets, so a flat or clipped tail keeps its original gradation.
  function fitCurve(a,targets,channel){
    const quantiles=[0,.002,.01,.025,.05,.10,.16,.25,.36,.5,.64,.75,.84,.90,.94,.96,.975,.985,.993,.998,1];
-   function read(p){
+   function build(readFn){
+     const source=readFn(a),refs=targets.map(readFn),points=[];
+     source.forEach((x,i)=>{
+       const y=refs.reduce((v,r)=>v+r[i],0)/refs.length;
+       const prev=points.at(-1);
+       if(prev&&prev.x===x){prev.y+=(y-prev.y)/++prev.n}
+       else points.push({x,y,n:1});
+     });
+     const curve=new Float32Array(256),cap=channel?56:48;
+     let i=0;
+     for(let x=0;x<=255;x++){
+       while(i+1<points.length&&points[i+1].x<=x)i++;
+       const left=points[i],right=points[i+1]||left;
+       const amount=clamp((x-left.x)/(right.x-left.x||1));
+       curve[x]=clamp((left.y-left.x)*(1-amount)+(right.y-right.x)*amount,-cap,cap);
+     }
+     return curve;
+   }
+   const globalCurve=build(p=>{
      const h=p.hist[channel];let i=0,sum=h[0];
      return quantiles.map(q=>{
        while(i<255&&sum<Math.max(1,q*p.count))sum+=h[++i];
        return i;
      });
-   }
-   const source=read(a),refs=targets.map(read),points=[];
-   source.forEach((x,i)=>{
-     const y=refs.reduce((v,r)=>v+r[i],0)/refs.length;
-     const prev=points.at(-1);
-     if(prev&&prev.x===x){prev.y+=(y-prev.y)/++prev.n}
-     else points.push({x,y,n:1});
    });
-   const curve=new Float32Array(256),cap=channel?56:48;
-   let i=0;
-   for(let x=0;x<=255;x++){
-     while(i+1<points.length&&points[i+1].x<=x)i++;
-     const left=points[i],right=points[i+1]||left;
-     const amount=clamp((x-left.x)/(right.x-left.x||1));
-     curve[x]=clamp((left.y-left.x)*(1-amount)+(right.y-right.x)*amount,-cap,cap);
-   }
-   return curve;
+   // When both source and references have portrait masks with noticeably different
+   // foreground shares, anchor the tone curve primarily to foreground quantiles so a
+   // large bright/dark backdrop does not blow out or crush the subject.
+   const useFg=!channel&&a.fgHist&&a.fgShare>=.08&&a.fgShare<=.92&&
+     targets.every(t=>t.fgHist&&t.fgShare>=.08&&t.fgShare<=.92)&&
+     targets.some(t=>Math.abs(t.fgShare-a.fgShare)>=.12);
+   if(!useFg)return globalCurve;
+   const fgCurve=build(p=>{
+     const h=p.fgHist;let i=0,sum=h[0];
+     return quantiles.map(q=>{
+       const goal=Math.max(1e-6,q*p.fgMass);
+       while(i<255&&sum<goal)sum+=h[++i];
+       return i;
+     });
+   });
+   for(let x=0;x<=255;x++)globalCurve[x]=fgCurve[x]*.75+globalCurve[x]*.25;
+   return globalCurve;
  }
  function bias(rgb){
    const y=.2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
@@ -197,12 +256,15 @@ const colorTransfer=(()=>{
  }
  function zoneFit(a,targets,i,group){
    const src=nearest(a,i),shift=[0,0,0];
+   let support=0;
    for(const target of targets){
      const dst=nearest(target,i);
      if(!src[0].n||!dst[0].n)continue;
      const from=src[group],to=dst[group];
      // No reliable counterpart for skin: protect it rather than borrowing the background.
-     const weight=clamp(Math.min(from.n/Math.min(20,src[0].n*.12),to.n/Math.min(20,dst[0].n*.12)));
+     const minRef=group>=8?12:20;
+     const weight=clamp(Math.min(from.n/Math.min(minRef,src[0].n*.12),to.n/Math.min(minRef,dst[0].n*.12)));
+     support+=weight/targets.length;
      const fallback=bias(dst[0].rgb.map((v,c)=>v-src[0].rgb[c]));
      const paired=weight?bias(to.rgb.map((v,c)=>v-from.rgb[c])):[0,0,0];
      for(let c=0;c<3;c++){
@@ -211,7 +273,7 @@ const colorTransfer=(()=>{
        shift[c]+=clamp(base+(paired[c]-base)*weight,-limit,limit)/targets.length;
      }
    }
-   return shift;
+   return group>=8?[shift[0],shift[1],shift[2],support]:shift;
  }
  // A tightly graded reference can have no hue correspondence with the
  // source. Measure the spread around each luminance band's mean colour.
@@ -302,7 +364,7 @@ const colorTransfer=(()=>{
    const targets=refs.length?refs:[src];
    const [tone,...rgb]=[0,1,2,3].map(c=>fitCurve(src,targets,c));
    for(const channel of rgb)for(let v=0;v<256;v++)channel[v]=clamp(channel[v]-tone[v],-28,28);
-   const knots=centers.map((_,i)=>[1,2,3,4,5,6,7].flatMap(g=>zoneFit(src,targets,i,g)));
+   const knots=centers.map((_,i)=>[1,2,3,4,5,6,7,8,9,10,11,12,13].flatMap(g=>zoneFit(src,targets,i,g)));
    const offsets=Array.from({length:256},(_,k)=>{
      let i=zone[k];
      if(k<centers[i]&&i)i--;
@@ -322,17 +384,29 @@ const colorTransfer=(()=>{
    const hit=fields.get(p);
    if(hit?.model===model)return hit.delta;
    const {d,w,k}=p,{src,rgb:[red,green,blue],offsets}=model;
-   const delta=new Float32Array(3*k.length);
+   const delta=new Float32Array(3*k.length),hs=new Float32Array(4);
    for(let i=0,j=0;i<k.length;i++,j+=4){
      const r=d[j],g=d[j+1],b=d[j+2],v=k[i];
-     const skin=skinAt(src.mask,i%w,Math.floor(i/w),r,g,b);
+     const x=i%w,y=Math.floor(i/w);
+     const skin=skinAt(src.mask,x,y,r,g,b);
      const color=clamp((Math.max(r,g,b)-Math.min(r,g,b)-4)/26);
      const heat=src.warm[96+temperature(r,g,b)];
      const neutral=(1-skin)*(1-color),cool=(1-skin)*color*(1-heat),warm=(1-skin)*color*heat;
      const shift=offsets[v];
+     let hueConf=0,hr0=0,hg0=0,hb0=0;
+     if(color>0&&skin<1){
+       hueSectors(r,g,b,hs);
+       const oA=21+hs[0]*4,oB=21+hs[2]*4,wA=hs[1],wB=hs[3];
+       const cA=shift[oA+3],cB=shift[oB+3];
+       hueConf=clamp(wA*cA+wB*cB);
+       if(hueConf>0){
+         hr0=(wA*shift[oA]+wB*shift[oB])/hueConf;
+         hg0=(wA*shift[oA+1]+wB*shift[oB+1])/hueConf;
+         hb0=(wA*shift[oA+2]+wB*shift[oB+2])/hueConf;
+       }
+     }
      // RGB quantile residuals are unreliable on white and skin. Keep the local
      // measured casts dominant there, including differences of only a few codes.
-     const x=i%w,y=Math.floor(i/w);
      const bg=model.semantic?probability(src.mask,src.mask.background,x,y):0;
      const hair=model.semantic?probability(src.mask,src.mask.hair,x,y):0;
      const cloth=model.semantic?probability(src.mask,src.mask.cloth,x,y):0;
@@ -340,8 +414,12 @@ const colorTransfer=(()=>{
      const mix=.21*(1-skin)*clamp((248-v)/44)*(1-.9*labeled);
      const mean=.2126*red[r]+.7152*green[g]+.0722*blue[b];
      const fade=clamp(v/6)*clamp((255-v)/4);
+     const cw=(1-skin)*color;
      for(let c=0;c<3;c++){
-       const fallback=neutral*shift[c]+cool*shift[c+3]+warm*shift[c+6];
+       const coarse=cool*shift[c+3]+warm*shift[c+6];
+       const hDelta=c===0?hr0:c===1?hg0:hb0;
+       const colorPart=coarse+(cw*hDelta-coarse)*hueConf;
+       const fallback=neutral*shift[c]+colorPart;
        const local=bg*shift[c+12]+hair*shift[c+15]+cloth*shift[c+18];
        const zoneDelta=fallback*(1-.88*labeled)+.88*local+skin*shift[c+9];
        const channel=(c===0?red[r]:c===1?green[g]:blue[b])-mean;
@@ -386,8 +464,15 @@ const colorTransfer=(()=>{
      // Suppress competing hues gradually before adding the reference cast.
      const blend=1-(1-colorScale)**2,match=1-(1-yScale)**(2+clamp((luma[64]-128)/64));
      for(let i=0,j=0;i<k.length;i++,j+=4){
-       const y=k[i]+match*(luma[k[i]]-k[i]),v=round(y);
-       for(let c=0;c<3;c++)data[j+c]=y+(1-blend)*(d[j+c]-k[i])+blend*(lut[c][v]-v);
+       const y=clamp(k[i]+match*(luma[k[i]]-k[i]),0,255),v=round(y);
+       const dr=(1-blend)*(d[j]-k[i])+blend*(lut[0][v]-v);
+       const dg=(1-blend)*(d[j+1]-k[i])+blend*(lut[1][v]-v);
+       const db=(1-blend)*(d[j+2]-k[i])+blend*(lut[2][v]-v);
+       const gs=gamutFit(y,dr,dg,db);
+       const r0=y+gs*dr,g0=y+gs*dg,b0=y+gs*db;
+       const changed=Math.abs(r0-d[j])+Math.abs(g0-d[j+1])+Math.abs(b0-d[j+2])>1e-3;
+       const n=changed?tpdf(i):0;
+       data[j]=r0+n;data[j+1]=g0+n;data[j+2]=b0+n;
        data[j+3]=d[j+3];
      }
      recover(p.image,out,luma,match,k);
@@ -395,10 +480,15 @@ const colorTransfer=(()=>{
    }
    const delta=field(p,model),tone=model.tone;
    for(let i=0,j=0,u=0;i<k.length;i++,j+=4,u+=3){
-     const y=yScale*tone[k[i]];
-     data[j]=d[j]+y+colorScale*delta[u];
-     data[j+1]=d[j+1]+y+colorScale*delta[u+1];
-     data[j+2]=d[j+2]+y+colorScale*delta[u+2];
+     const ki=k[i],y=yScale*tone[ki],yt=clamp(ki+y,0,255);
+     const dr=(d[j]-ki)+colorScale*delta[u];
+     const dg=(d[j+1]-ki)+colorScale*delta[u+1];
+     const db=(d[j+2]-ki)+colorScale*delta[u+2];
+     const gs=gamutFit(yt,dr,dg,db);
+     const r0=yt+gs*dr,g0=yt+gs*dg,b0=yt+gs*db;
+     const changed=Math.abs(r0-d[j])+Math.abs(g0-d[j+1])+Math.abs(b0-d[j+2])>1e-3;
+     const n=changed&&yt>1&&yt<254?tpdf(i):0;
+     data[j]=r0+n;data[j+1]=g0+n;data[j+2]=b0+n;
      data[j+3]=d[j+3];
    }
    return protect(p.image,p.image,out);

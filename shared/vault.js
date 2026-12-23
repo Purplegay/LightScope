@@ -35,10 +35,18 @@ const inspirationVault = (() => {
     search: '',
     busy: false,
     showCookies: false,
+    showAuto: false,
+    showTransfer: false,
+    bridgePort: 0,
+    inboxDir: '',
+    queue: null,
+    exportScope: 'all',
     statusText: '',
     preview: null // { token, platform, title, author, sourceUrl, warning, candidates, selected: Set }
   };
   let dialogEl = null;
+  let queueTimer = null;
+  let lastQueueDone = 0;
 
   function apiBase() {
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
@@ -202,11 +210,160 @@ const inspirationVault = (() => {
     state.collections = data.collections || [];
     state.cookies = data.cookies || {};
     state.ffmpeg = !!data.ffmpeg;
+    state.bridgePort = data.bridgePort || 0;
+    state.inboxDir = data.inboxDir || '';
+    state.queue = data.queue || null;
+    if (state.queue) lastQueueDone = state.queue.done || 0;
     state.loaded = true;
     updateHeaderBadge();
     if (dialogEl?.open) render();
     // 后台补全未分析项的光比/调色分类
     ensureAnalyzed(state.items);
+  }
+
+  async function pollQueue() {
+    if (!available() || !dialogEl?.open) return;
+    try {
+      const r = await fetch(apiBase() + 'queue', { cache: 'no-store' });
+      if (!r.ok) return;
+      const res = await r.json();
+      if (!res.ok || !res.queue) return;
+      const prevDone = lastQueueDone;
+      state.queue = res.queue;
+      lastQueueDone = res.queue.done || 0;
+      if (lastQueueDone > prevDone) {
+        await loadList();
+      } else if (state.showAuto) {
+        render();
+      }
+    } catch {}
+  }
+
+  function startQueuePolling() {
+    if (queueTimer) return;
+    queueTimer = setInterval(pollQueue, 2500);
+  }
+
+  function stopQueuePolling() {
+    if (queueTimer) { clearInterval(queueTimer); queueTimer = null; }
+  }
+
+  async function submitBatchAuto() {
+    const txtEl = dialogEl.querySelector('#vaultBatchText');
+    const colEl = dialogEl.querySelector('#vaultBatchCol');
+    const text = (txtEl?.value || '').trim();
+    const collection = (colEl?.value || '').trim();
+    if (!text) { toast('请先粘贴包含分享链接的多行文本或口令'); return; }
+    state.busy = true;
+    render();
+    try {
+      const r = await fetch(apiBase() + 'auto-collect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, collection })
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '加入队列失败');
+      state.queue = res.queue || state.queue;
+      if (txtEl) txtEl.value = '';
+      toast(`已加入自动收藏队列：新增 ${res.queued} 条，跳过重复 ${res.skipped} 条`);
+      render();
+    } catch (e) {
+      toast('入队失败：' + e.message);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function queueAction(action) {
+    try {
+      const r = await fetch(apiBase() + 'queue-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action })
+      });
+      const res = await r.json();
+      if (res.ok) {
+        state.queue = res.queue || state.queue;
+        toast(action === 'retry-failed' ? `已重新入队 ${res.retried || 0} 条失败项` : '已清空队列日志');
+        render();
+      }
+    } catch (e) { toast(e.message); }
+  }
+
+  async function exportVault(mode) {
+    if (!state.items.length) { toast('收藏夹暂无可导出的素材'); return; }
+    const scopeSel = dialogEl.querySelector('#vaultExportScope')?.value || state.exportScope || 'all';
+    state.exportScope = scopeSel;
+    const payload = { mode, scope: scopeSel };
+    if (scopeSel === 'filtered') {
+      payload.scope = 'ids';
+      payload.ids = filteredItems().map(x => x.id);
+      if (!payload.ids.length) { toast('当前筛选结果为空'); return; }
+    } else if (scopeSel === 'collection') {
+      const col = state.filterType === 'collection' ? state.filterValue : (state.collections[0] || '');
+      if (!col) { toast('请先在左侧选择一个合集'); return; }
+      payload.collection = col;
+    }
+    state.busy = true;
+    state.statusText = '正在打包跨端导出文件…';
+    render();
+    try {
+      const r = await fetch(apiBase() + 'export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw Error(err.error || '导出失败');
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get('Content-Disposition') || '';
+      const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      const fname = m ? decodeURIComponent(m[1]) : `LightScope-${mode}.zip`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      state.statusText = `已导出：${fname}（${(blob.size / 1048576).toFixed(2)} MB）`;
+      toast('导出完成：' + fname);
+    } catch (e) {
+      toast('导出失败：' + e.message);
+      state.statusText = '导出失败：' + e.message;
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function importVaultZip(files) {
+    const file = files?.[0];
+    if (!file) return;
+    state.busy = true;
+    state.statusText = `正在导入迁移包 ${file.name}（自动按哈希去重合并）…`;
+    render();
+    try {
+      const buf = await file.arrayBuffer();
+      const r = await fetch(apiBase() + 'import-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: buf
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '导入失败');
+      await loadList();
+      state.statusText = `导入完成：新增 ${res.addedItems} 张素材（${res.addedGroups} 组），跳过重复 ${res.skippedItems} 张`;
+      toast(`导入完成：新增 ${res.addedItems} 张，跳过重复 ${res.skippedItems} 张`);
+    } catch (e) {
+      toast('导入失败：' + e.message);
+      state.statusText = '导入失败：' + e.message;
+    } finally {
+      state.busy = false;
+      render();
+    }
   }
 
   function updateHeaderBadge() {
@@ -674,6 +831,62 @@ const inspirationVault = (() => {
       </div>
     ` : '';
 
+    const q = state.queue;
+    const autoPanel = state.showAuto ? `
+      <div class="v-cookie-box v-auto-box">
+        <div class="v-cookie-head">
+          <b>群聊自动收藏 & 离线批量队列</b>
+          <span>
+            ${state.bridgePort ? `<i class="v-dot on"></i> 本机接收桥已就绪 <code>http://127.0.0.1:${state.bridgePort}</code>（搭配小红书群聊扩展/油猴脚本自动收集）` : '<i class="v-dot"></i> 本机接收桥未监听（可能端口 47892 被占用）'}
+            ${state.inboxDir ? ` · 离线投递目录：<code>${esc(state.inboxDir)}</code>（放入 .txt 链接清单自动入库）` : ''}
+          </span>
+        </div>
+        <div class="v-batch-row">
+          <textarea id="vaultBatchText" rows="3" placeholder="可一次性粘贴多条小红书 / B站 / 抖音分享链接或整段聊天记录，自动按 note_id 去重并限速排队收藏…"></textarea>
+          <div class="v-batch-side">
+            <input id="vaultBatchCol" type="text" list="vaultColList" placeholder="归入合集（如：学习群）" value="${esc(state.filterType === 'collection' ? state.filterValue : '学习群')}">
+            <datalist id="vaultColList">${state.collections.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+            <button type="button" class="main" data-vact="batchAuto" ${state.busy ? 'disabled' : ''}>排队自动收藏</button>
+          </div>
+        </div>
+        ${q ? `
+          <div class="v-q-bar">
+            <span>排队 <b>${q.pending}</b> · ${q.active ? `正在解析：${esc(q.active.title || q.active.url)}` : '空闲'} · 已收录 <b>${q.done}</b> · 跳过重复 <b>${q.skipped}</b> · 失败 <b>${q.failed}</b></span>
+            <div class="v-q-ops">
+              ${q.failed ? '<button type="button" data-vact="qRetry">重试失败项</button>' : ''}
+              ${q.logs?.length ? '<button type="button" data-vact="qClear">清空日志</button>' : ''}
+              <button type="button" data-vact="toggleAuto">收起</button>
+            </div>
+          </div>
+          ${q.logs?.length ? `<div class="v-q-logs">${q.logs.slice(0, 8).map(l => `<div class="v-q-log s-${esc(l.status)}"><b>${l.status === 'done' ? '✓' : l.status === 'skipped' ? '↷' : '✕'}</b><span>${esc(l.title || l.url)}</span>${l.collection ? `<em>${esc(l.collection)}</em>` : ''}<small>${esc(l.message)}</small></div>`).join('')}</div>` : ''}
+        ` : ''}
+      </div>
+    ` : '';
+
+    const transferPanel = state.showTransfer ? `
+      <div class="v-cookie-box v-transfer-box">
+        <div class="v-cookie-head">
+          <b>跨端导出与增量合并导入（100% 本机离线打包）</b>
+          <span>支持导出后通过网盘 / NAS / 微信 / AirDrop 传到其他电脑、手机或 iPad 查看与二次处理。</span>
+        </div>
+        <div class="v-tr-row">
+          <label>导出范围
+            <select id="vaultExportScope">
+              <option value="all"${state.exportScope === 'all' ? ' selected' : ''}>全部收藏 (${state.items.length} 张)</option>
+              <option value="filtered"${state.exportScope === 'filtered' ? ' selected' : ''}>当前筛选结果 (${items.length} 张)</option>
+              <option value="starred"${state.exportScope === 'starred' ? ' selected' : ''}>仅 ★ 星标精选 (${state.items.filter(x => x.starred).length} 张)</option>
+              ${state.filterType === 'collection' ? `<option value="collection"${state.exportScope === 'collection' ? ' selected' : ''}>当前合集「${esc(state.filterValue)}」</option>` : ''}
+            </select>
+          </label>
+          <button type="button" class="main" data-vact="expBackup" ${state.busy ? 'disabled' : ''}>导出跨端迁移包 (.zip)</button>
+          <button type="button" data-vact="expHtml" ${state.busy ? 'disabled' : ''}>导出手机/iPad 离线画册</button>
+          <button type="button" data-vact="expFolders" ${state.busy ? 'disabled' : ''}>按分类导出图片目录</button>
+          <button type="button" data-vact="impZip" ${state.busy ? 'disabled' : ''}>导入迁移包 (.zip)</button>
+          <button type="button" data-vact="toggleTransfer">收起</button>
+        </div>
+      </div>
+    ` : '';
+
     body.innerHTML = `
       <div class="v-top">
         <div class="v-ingest-row">
@@ -681,6 +894,8 @@ const inspirationVault = (() => {
           <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析选图'}</button>
           <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
           <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
+          <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${q && (q.pending || q.active) ? `<i class="v-dot on"></i> 队列 (${q.pending + (q.active ? 1 : 0)})` : '群聊自动收'}</button>
+          <button type="button" class="v-ck-btn${state.showTransfer ? ' active' : ''}" data-vact="toggleTransfer">跨端导出/导入</button>
           <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
         </div>
         <div class="v-toolbar">
@@ -688,6 +903,8 @@ const inspirationVault = (() => {
           <input id="vaultAuthorInput" type="text" placeholder="本地导入作者名（选填）">
           <span class="v-status">${esc(state.statusText || (state.ffmpeg ? '视频关键帧引擎就绪 (FFmpeg)' : '提示：未检测到 FFmpeg，视频链接将仅存封面'))}</span>
         </div>
+        ${autoPanel}
+        ${transferPanel}
         ${cookiePanel}
       </div>
       <div class="v-main">
@@ -706,6 +923,17 @@ const inspirationVault = (() => {
     if (!dialogEl) return;
     const fileInp = document.getElementById('vaultLocalFiles');
     if (fileInp) fileInp.onchange = e => { ingestLocalFiles(e.target.files); fileInp.value = ''; };
+    let zipInp = document.getElementById('vaultImportZipInput');
+    if (!zipInp) {
+      zipInp = document.createElement('input');
+      zipInp.id = 'vaultImportZipInput';
+      zipInp.type = 'file';
+      zipInp.accept = '.zip,application/zip';
+      zipInp.hidden = true;
+      dialogEl.appendChild(zipInp);
+    }
+    zipInp.onchange = e => { importVaultZip(e.target.files); zipInp.value = ''; };
+    dialogEl.addEventListener('close', stopQueuePolling);
 
     dialogEl.addEventListener('click', e => {
       const btn = e.target.closest('[data-vact]');
@@ -715,7 +943,16 @@ const inspirationVault = (() => {
       if (act === 'ingestUrl') ingestUrl();
       else if (act === 'pickLocal') fileInp?.click();
       else if (act === 'saveCur') saveCurrentPhoto();
-      else if (act === 'toggleCk') { state.showCookies = !state.showCookies; render(); }
+      else if (act === 'toggleCk') { state.showCookies = !state.showCookies; state.showAuto = false; state.showTransfer = false; render(); }
+      else if (act === 'toggleAuto') { state.showAuto = !state.showAuto; state.showCookies = false; state.showTransfer = false; render(); if (state.showAuto) pollQueue(); }
+      else if (act === 'toggleTransfer') { state.showTransfer = !state.showTransfer; state.showCookies = false; state.showAuto = false; render(); }
+      else if (act === 'batchAuto') submitBatchAuto();
+      else if (act === 'qRetry') queueAction('retry-failed');
+      else if (act === 'qClear') queueAction('clear-logs');
+      else if (act === 'expBackup') exportVault('backup');
+      else if (act === 'expHtml') exportVault('html');
+      else if (act === 'expFolders') exportVault('folders');
+      else if (act === 'impZip') zipInp?.click();
       else if (act === 'saveCk') saveCookies();
       else if (act === 'clearCk') clearCookie(val);
       else if (act === 'addCol') addCollection();
@@ -758,6 +995,7 @@ const inspirationVault = (() => {
     bindDialog();
     if (!dialogEl) return;
     dialogEl.showModal();
+    startQueuePolling();
     render();
     try { await loadList(); } catch (e) { state.statusText = e.message; render(); }
   }

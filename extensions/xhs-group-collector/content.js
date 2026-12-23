@@ -1,0 +1,197 @@
+// LightScope 小红书群聊自动收藏 Content Script
+(() => {
+  if (window.__lsXhsPanelMounted) return;
+  window.__lsXhsPanelMounted = true;
+
+  const discovered = new Map(); // key -> { url, title, author }
+  const sentKeys = new Set();
+  let autoWatch = false;
+  let connected = false;
+  let autoTimer = null;
+
+  function noteKey(url) {
+    const m = String(url).match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
+    return m ? 'xhs:' + m[1].toLowerCase() : String(url).trim();
+  }
+
+  function recordNote(item) {
+    if (!item?.url) return false;
+    const k = noteKey(item.url);
+    const prev = discovered.get(k);
+    // 优先保留带 xsec_token 与标题/作者的更完整记录
+    const betterUrl = (!prev || (!prev.url.includes('xsec_token') && item.url.includes('xsec_token'))) ? item.url : prev.url;
+    const merged = {
+      url: betterUrl,
+      title: item.title || prev?.title || '',
+      author: item.author || prev?.author || ''
+    };
+    const isNew = !prev;
+    discovered.set(k, merged);
+    return isNew;
+  }
+
+  function detectGroupName() {
+    // 读取小红书消息页右侧聊天顶部群聊名称（如“学习群”）
+    const sels = [
+      '[class*="chat-header"] [class*="name"]',
+      '[class*="chat-header"] [class*="title"]',
+      '[class*="conversation-header"] [class*="name"]',
+      '[class*="header"] [class*="group-name"]',
+      '[class*="im-chat"] header',
+      '[class*="chat"] [class*="title"]'
+    ];
+    for (const s of sels) {
+      const el = document.querySelector(s);
+      const t = (el?.textContent || '').trim().split('\n')[0].trim();
+      if (t && t.length <= 32 && t !== '消息' && t !== '小红书') return t;
+    }
+    return '小红书群聊';
+  }
+
+  function scanDom() {
+    let added = 0;
+    // 1. 扫描所有带笔记链接的 <a>
+    document.querySelectorAll('a[href*="/explore/"], a[href*="/discovery/item/"], a[href*="xhslink.com"]').forEach(a => {
+      const href = a.href || a.getAttribute('href') || '';
+      if (!href) return;
+      const full = href.startsWith('http') ? href : new URL(href, location.origin).href;
+      const title = (a.innerText || a.getAttribute('title') || '').trim().split('\n')[0].slice(0, 80);
+      if (recordNote({ url: full, title, author: '' })) added++;
+    });
+    // 2. 扫描聊天文本里直接粘贴的链接
+    const text = document.body?.innerText || '';
+    const matches = text.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>，。！？）\]]*|xhslink\.com\/[^\s"'<>，。！？）\]]+)/gi) || [];
+    for (const u of matches) {
+      if (recordNote({ url: u, title: '', author: '' })) added++;
+    }
+    // 3. 当前若正好打开某篇笔记详情页，也纳入候选
+    if (/\/(explore|discovery\/item)\/[a-f0-9]{24}/i.test(location.href)) {
+      const title = (document.querySelector('#detail-title, .title')?.textContent || document.title || '').replace(/\s*-\s*小红书$/, '').trim();
+      const author = (document.querySelector('.author-wrapper .username, .username')?.textContent || '').trim();
+      if (recordNote({ url: location.href, title, author })) added++;
+    }
+    return added;
+  }
+
+  window.addEventListener('message', e => {
+    if (e.source !== window || e.data?.source !== 'lightscope-xhs-hook') return;
+    let changed = false;
+    for (const n of e.data.notes || []) {
+      if (recordNote(n)) changed = true;
+    }
+    updatePanel();
+    if (changed && autoWatch) scheduleAutoPush();
+  });
+
+  function sendMsg(payload) {
+    return new Promise(resolve => chrome.runtime.sendMessage(payload, r => resolve(r || { ok: false, error: '扩展通信失败' })));
+  }
+
+  async function checkPing() {
+    const res = await sendMsg({ type: 'ping' });
+    connected = !!res.ok;
+    updatePanel();
+  }
+
+  async function pushNotes(onlyUnsent = false) {
+    scanDom();
+    const list = [];
+    for (const [k, item] of discovered.entries()) {
+      if (onlyUnsent && sentKeys.has(k)) continue;
+      list.push({ k, ...item });
+    }
+    if (!list.length) {
+      setNote(onlyUnsent ? '暂无新分享的笔记' : '当前页面暂未识别到笔记链接，可点开群聊或上下滚动加载卡片');
+      return;
+    }
+    const group = detectGroupName();
+    setNote(`正在推送 ${list.length} 条到「${group}」…`);
+    const res = await sendMsg({
+      type: 'collect',
+      collection: group,
+      items: list.map(({ url, title, author }) => ({ url, title, author }))
+    });
+    if (res.ok) {
+      connected = true;
+      for (const it of list) sentKeys.add(it.k);
+      setNote(`已入队 ${res.data.queued} 条，跳过重复 ${res.data.skipped} 条（合集：${group}）`);
+    } else {
+      connected = false;
+      setNote('推送失败：' + (res.error || '请确认 LightScope.exe 正在运行'));
+    }
+    updatePanel();
+  }
+
+  function scheduleAutoPush() {
+    clearTimeout(autoTimer);
+    autoTimer = setTimeout(() => { if (autoWatch) pushNotes(true); }, 2000);
+  }
+
+  // 右下角轻量悬浮面板
+  const box = document.createElement('div');
+  box.id = 'ls-xhs-collector';
+  box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:264px';
+  box.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+      <strong style="font-size:13px">★ LightScope 群聊收藏</strong>
+      <span id="ls-dot" style="font-size:11px;color:#93a9c8">检测中…</span>
+    </div>
+    <div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px">当前群：识别中 · 已发现 0 条笔记</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px 8px;font-weight:600;cursor:pointer">同步本群</button>
+      <button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动监听：关</button>
+      <button id="ls-ck" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer" title="同步完整小红书登录态到本机 LightScope">同步Cookie</button>
+    </div>
+    <div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5;word-break:break-all"></div>
+  `;
+  document.documentElement.appendChild(box);
+
+  const dotEl = box.querySelector('#ls-dot');
+  const infoEl = box.querySelector('#ls-info');
+  const msgEl = box.querySelector('#ls-msg');
+  const autoBtn = box.querySelector('#ls-auto');
+
+  function setNote(t) { if (msgEl) msgEl.textContent = t; }
+  function updatePanel() {
+    if (dotEl) {
+      dotEl.textContent = connected ? '● 已连本机' : '○ 未连 LightScope';
+      dotEl.style.color = connected ? '#5ad497' : '#ff9a76';
+    }
+    if (infoEl) infoEl.textContent = `当前：${detectGroupName()} · 已发现 ${discovered.size} 条笔记`;
+    if (autoBtn) {
+      autoBtn.textContent = autoWatch ? '自动监听：开' : '自动监听：关';
+      autoBtn.style.borderColor = autoWatch ? '#5ad497' : '#304568';
+    }
+  }
+
+  box.querySelector('#ls-sync').onclick = () => pushNotes(false);
+  box.querySelector('#ls-auto').onclick = () => {
+    autoWatch = !autoWatch;
+    chrome.storage?.local?.set({ lsAutoWatch: autoWatch });
+    updatePanel();
+    if (autoWatch) { setNote('已开启自动监听：新分享笔记将自动静默收藏'); pushNotes(true); }
+    else setNote('已暂停自动监听');
+  };
+  box.querySelector('#ls-ck').onclick = async () => {
+    setNote('正在同步完整小红书 Cookie 到本机…');
+    const res = await sendMsg({ type: 'syncCookie' });
+    if (res.ok) setNote(`已同步小红书 Cookie（${res.len} 字符，仅存本机）`);
+    else setNote('同步失败：' + (res.error || '请确认 LightScope.exe 已运行'));
+  };
+
+  chrome.storage?.local?.get(['lsAutoWatch'], v => {
+    if (v?.lsAutoWatch) { autoWatch = true; updatePanel(); }
+  });
+
+  const mo = new MutationObserver(() => {
+    if (scanDom() > 0) {
+      updatePanel();
+      if (autoWatch) scheduleAutoPush();
+    }
+  });
+  mo.observe(document.body, { childList: true, subtree: true });
+
+  scanDom();
+  checkPing();
+  setInterval(checkPing, 12000);
+})();

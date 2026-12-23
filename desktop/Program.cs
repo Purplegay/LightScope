@@ -242,6 +242,11 @@ sealed class Share:IDisposable {
                     await WriteJsonAsync(stream,st,body,timeout.Token);
                     return;
                 }
+                if(method=="GET"&&sub=="queue"){
+                    var (st,body)=await vault.QueueStatusAsync();
+                    await WriteJsonAsync(stream,st,body,timeout.Token);
+                    return;
+                }
                 if(method=="GET"&&sub.StartsWith("media/",StringComparison.Ordinal)){
                     string? mf=vault.ResolveMediaFile(sub["media/".Length..]);
                     if(mf!=null){
@@ -272,9 +277,10 @@ sealed class Share:IDisposable {
                     foreach(var line in request.Split("\r\n"))
                         if(line.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase))
                             int.TryParse(line["Content-Length:".Length..].Trim(),out cl);
-                    if(cl>0&&cl<=96*1024*1024){
-                        timeout.CancelAfter(TimeSpan.FromMinutes(3));
-                        byte[] reqBody=new byte[cl];
+                    int maxCl=sub=="import-zip"?256*1024*1024:96*1024*1024;
+                    if(cl>=0&&cl<=maxCl){
+                        timeout.CancelAfter(TimeSpan.FromMinutes(5));
+                        byte[] reqBody=cl>0?new byte[cl]:Array.Empty<byte>();
                         int bodyStart=headEnd+4,have=Math.Min(cl,n-bodyStart);
                         if(have>0)Buffer.BlockCopy(header,bodyStart,reqBody,0,have);
                         while(have<cl){
@@ -282,19 +288,34 @@ sealed class Share:IDisposable {
                             if(r==0)break;
                             have+=r;
                         }
-                        var (st,respBody)=sub switch{
+                        if(sub=="export"){
+                            var (st,respBody,fname,ctype)=await vault.ExportZipAsync(reqBody,timeout.Token);
+                            if(st!=200){
+                                await WriteJsonAsync(stream,st,respBody,timeout.Token);
+                                return;
+                            }
+                            string disp=Uri.EscapeDataString(fname);
+                            string resp=$"HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {respBody.Length}\r\nContent-Disposition: attachment; filename=\"export.zip\"; filename*=UTF-8''{disp}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                            await stream.WriteAsync(Encoding.ASCII.GetBytes(resp),timeout.Token);
+                            await stream.WriteAsync(respBody,timeout.Token);
+                            return;
+                        }
+                        var (st2,respBody2)=sub switch{
                             "cookies"=>await vault.SaveCookiesAsync(reqBody,timeout.Token),
                             "preview-url"=>await vault.PreviewUrlAsync(reqBody,timeout.Token),
                             "preview-local"=>await vault.PreviewLocalAsync(reqBody,timeout.Token),
                             "commit-preview"=>await vault.CommitPreviewAsync(reqBody,timeout.Token),
                             "ingest-url"=>await vault.IngestUrlAsync(reqBody,timeout.Token),
                             "ingest-local"=>await vault.IngestLocalAsync(reqBody,timeout.Token),
+                            "auto-collect"=>await vault.AutoCollectAsync(reqBody,timeout.Token),
+                            "queue-action"=>await vault.QueueActionAsync(reqBody),
+                            "import-zip"=>await vault.ImportZipAsync(reqBody,timeout.Token),
                             "update-analysis"=>await vault.UpdateAnalysisAsync(reqBody,timeout.Token),
                             "update-meta"=>await vault.UpdateMetaAsync(reqBody,timeout.Token),
                             "delete"=>await vault.DeleteAsync(reqBody,timeout.Token),
                             _=>((int)404,Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Not Found\"}"))
                         };
-                        await WriteJsonAsync(stream,st,respBody,timeout.Token);
+                        await WriteJsonAsync(stream,st2,respBody2,timeout.Token);
                         return;
                     }
                 }

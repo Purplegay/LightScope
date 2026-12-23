@@ -119,12 +119,13 @@ const deepReview=(()=>{
    const staged=light&&studio3d?.available();
    const prior=staged&&!numerical&&!rigState.busy&&reusable(s)?s.control:null;
    const fitting=staged&&!prior;
+   const colorNum=!light&&numerical;
    const abort=new AbortController(),{signal}=abort;
    s.started=true;
    if(fitting||!staged){s.result=null;s.control=null}
-   const task=job={state:s,automatic,abort,fitting,queued:fitting&&!numerical,
-     started:performance.now(),step:0,total:fitting?3:1+reviewFit.rounds(light)*2+(staged?2:0)};
-   s.message=fitting?'准备多方案拟合…':prior?'沿用拟合结果 · 误差 '+prior.best.error.toFixed(2)+'，检查本地模型…':'检查本地视觉模型…';
+   const task=job={state:s,automatic,abort,fitting:fitting||colorNum,queued:fitting&&!numerical,
+     started:performance.now(),step:0,total:fitting?3:colorNum?1+reviewFit.rounds(false):1+reviewFit.rounds(light)*2+(staged?2:0)};
+   s.message=fitting?'准备多方案拟合…':colorNum?'准备数值精修…':prior?'沿用拟合结果 · 误差 '+prior.best.error.toFixed(2)+'，检查本地模型…':'检查本地视觉模型…';
    const timer=task.timer=setInterval(()=>{
      const clock=$('deepReview')?.querySelector('.reviewElapsed');
      if(job===task&&clock)clock.textContent=elapsed();
@@ -148,7 +149,7 @@ const deepReview=(()=>{
      const initial=light?structuredClone(rigState.lights):s.ref?acrDesk.plan():{basic:{},curves:{},grades:[]};
      const key=staged&&fitKey(),surface=rigState.floorSurface,choices=rigState.comparison;
      const changed=()=>staged&&(rigState.busy||key!==fitKey()||surface!==rigState.floorSurface||choices!==rigState.comparison);
-     const {model,ask}=fitting?{model:'纯数值拟合',ask:null}:await localModel(signal);
+     const {model,ask}=fitting?{model:'纯数值拟合',ask:null}:colorNum?{model:'纯数值精修',ask:null}:await localModel(signal);
      signal.throwIfAborted();
      if(changed())throw Error('灯位已调整，请重新拟合');
      progress(prior?'接续多方案拟合 · 起始误差 '+prior.best.error.toFixed(2):'测量目标图…');
@@ -158,7 +159,7 @@ const deepReview=(()=>{
          s.result=s.control=null;
          s.message='灯位已调整，已丢弃旧拟合。可点「多方案拟合」重新计算。';
        }else{
-         s.result=result;s.message='';s.model=model;s.numerical=fitting;
+         s.result=result;s.message='';s.model=model;s.numerical=fitting||colorNum;
          if(fitting){
            Object.assign(s,{control:result,key,surface,choices});
            next=task.queued;
@@ -278,14 +279,15 @@ const deepReview=(()=>{
    const fitting=running&&job.fitting,queued=fitting&&job.queued;
    const label=light?'单图灯阵':s.ref?'A → B 仿色':'单图仿色';
    const selected=running||r;
-   const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再用本机模型复核十轮，优先核对人物染光和背景装饰':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照':'用模拟底片复现 A 的色调，无法还原真实参数';
+   const caption=light?(studio3d?.available()?'识别到人脸后自动优先拟合面部受光。自动拟合无需 7B。可提前点「深度推理」，拟合完成后再用本机模型复核十轮，优先核对人物染光和背景装饰':'根据图像估算灯阵。请使用桌面版进行多方案 3D 拟合'):s.ref?'将 A 调色后与当前 B 对照。可先点「数值精修」（无需 7B）快速压低色差':'用模拟底片复现 A 的色调，无法还原真实参数。可先点「数值精修」（无需 7B）';
    const btn=(id,text,on=false,disabled=false,cls='')=>'<button data-review="'+id+'" aria-pressed="'+!!on+'" '+(cls?'class="'+cls+'" ':'')+(disabled?'disabled':'')+'>'+text+'</button>';
    const fitDone=light&&studio3d?.available()&&!fitting&&(reusable(s)||s.applied&&s.control);
    const sep='<span class="reviewArrow" aria-hidden="true">→</span>';
    let html='<div class="reviewTabs">'+btn('quick','快速分析',!selected)+sep+
-     (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':fitDone?'✓ 多方案拟合':'多方案拟合',fitting||r&&s.numerical,!!job,fitDone&&!(r&&s.numerical)?'done':'')+sep:'')+
+     (light&&studio3d?.available()?btn('fit',fitting?'拟合中…':fitDone?'✓ 多方案拟合':'多方案拟合',fitting||r&&s.numerical,!!job,fitDone&&!(r&&s.numerical)?'done':'')+sep:
+       !light?btn('fit',fitting?'精修中…':'数值精修',fitting||r&&s.numerical,!!job)+sep:'')+
      btn('deep',queued?'排队接续':running&&!fitting?(fitDone?'接续推理中…':'推理中…'):'深度推理',queued||running&&!fitting||r&&!s.numerical,
-       (!!job&&!fitting)||queued)+'</div>'+
+       (!!job&&!(fitting&&light))||queued)+'</div>'+
      '<div class="reviewTop"><b>'+label+'</b><span>'+(s.applied?'已应用':running?(job.automatic?'自动拟合中':'本地计算'):r?'待确认':'本地处理')+'</span></div>';
    if(!r)html+='<p>'+caption+'。'+(running||light?'':'深度模式由本机视觉模型进行四轮复核。')+'</p>';
    if(job)html+=progressMarkup(s);
@@ -334,9 +336,9 @@ const deepReview=(()=>{
      const k=e.target.closest('[data-review]')?.dataset.review;if(!k)return;
      e.stopPropagation();
      if(k==='stop'){cancel();update()}
-     if(k==='fit'&&light)run(true,true);
+     if(k==='fit')run(light,true);
      if(k==='deep'){
-       if(fitting){job.queued=true;update()}
+       if(fitting&&light){job.queued=true;update()}
        else run(light);
      }
      if(k==='apply')apply(s);

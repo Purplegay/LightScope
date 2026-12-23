@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "LightScope 小红书群聊自动收藏助手",
+  "version": "1.0.0",
+  "description": "离线读取小红书网页版群聊分享的笔记链接，静默推送至本机 LightScope 灵感收藏夹（127.0.0.1:47892）自动去重收藏。",
+  "permissions": ["cookies", "storage"],
+  "host_permissions": [
+    "https://www.xiaohongshu.com/*",
+    "https://*.xiaohongshu.com/*",
+    "http://127.0.0.1:47892/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.xiaohongshu.com/*", "https://xiaohongshu.com/*"],
+      "js": ["hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.xiaohongshu.com/*", "https://xiaohongshu.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

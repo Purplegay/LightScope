@@ -87,5 +87,12 @@
    const mid=4*(108*176+88);
    if(out.data[mid+2]-out.data[mid]<30)throw Error('Reference blue lost');
  }
+ // Numerical-only colour refinement (no 7B model) must reduce error monotonically.
+ {
+   const num=await reviewFit.run({source,ref,initial,light:false,progress:()=>{},ask:null,signal:new AbortController().signal});
+   if(num.rows.length!==4||num.rows.some((r,i)=>i&&r.kept>num.rows[i-1].kept)||
+      !(num.best.error<num.first.error)||!num.best.plan.label.includes('数值精修'))
+     throw Error('Numerical colour refinement failed: '+JSON.stringify({first:num.first.error,best:num.best.error,label:num.best.plan.label}));
+ }
  return {pair:await run(source,ref),single:await run(ref,null)};
 })()

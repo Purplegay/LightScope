@@ -514,7 +514,7 @@ const reviewFit=(()=>{
      await studio3d.openReview(small.width,small.height,rigState.sceneMode==='outdoor',null,undefined,undefined,layout):null;
    let view;
    try{
-     if(!stage&&(!ask||prior))throw Error('当前无法建立 3D 复核机位，请检查桌面版的图形支持。');
+     if(light&&!stage&&(!ask||prior))throw Error('当前无法建立 3D 复核机位，请检查桌面版的图形支持。');
      if(stage&&surface)view=await studio3d.openReview(small.width,small.height,rigState.sceneMode==='outdoor',surface);
      signal.throwIfAborted();
      return await fit(stage);
@@ -804,6 +804,33 @@ const reviewFit=(()=>{
        notes.push(p.note);
      }
      modelFit.proposed=best.error;
+   }else if(!light&&!ask){
+     // Numerical-only colour refinement (no 7B model required): multi-scale coordinate
+     // descent on basic/grades plus local colour anchor & curve tuning.
+     for(let i=0;i<count;i++){
+       signal.throwIfAborted();
+       const focus=['整体明暗','肤色与中间调','暗部与高光过渡','局部残余色偏'][i];
+       progress('数值精修 · '+focus+' · '+(i+1)+' / '+count,rows,1+i);
+       const step=[1,.5,.25,.125][i];
+       const startErr=best.error;
+       if(proofInput){
+         const previous=await optimize(evaluate(best.plan),false,step,evaluate,hints,colors,signal);
+         let control=verified(previous.plan);
+         if(control.error>=best.error||!preserves(control,best))control=best;
+         const improved=control.error<startErr-.001;
+         best=control;
+         rows.push({curve:true,delta:null,reason:improved?'纯数值曲线精修降低误差 '+(startErr-best.error).toFixed(2):'本轮已收敛',
+           accepted:false,probes:0,blocked:0,proposal:null,refined:null,previous:startErr,kept:best.error,winner:improved?'数值精修':'原方案'});
+         notes.push('');
+       }else{
+         const next=await optimize(best,false,step,evaluate,hints,colors,signal);
+         const improved=next.error<startErr-.001&&preserves(next,best);
+         if(improved)best=next;
+         rows.push({rejected:false,proposal:next.error,refined:next.error,previous:startErr,
+           winner:improved?'数值精修':'原方案',kept:best.error});
+         notes.push('');
+       }
+     }
    }else for(let i=0;i<count;i++){
      signal.throwIfAborted();
      progress((i?'模型复核':'模型提案')+' · '+(i+1)+' / '+count,rows,1+2*i);
@@ -901,7 +928,7 @@ const reviewFit=(()=>{
      '。局部按色相和亮度单独复核。'+(colors?.missing.length?'输入缺少可匹配样本：'+colors.missing.join('、')+'。':'');
    const explain=single?'单张成片缺少真实底片，可信度上限为低。':
      light?'单张成片无法确定真实灯数、灯位或灯色。可信度只反映预览与目标的匹配程度。':limited?'有效对比、样本或拟合程度有限。':'由亮度范围、溢出比例和渲染残差估计，不代表参数命中概率。';
-   if(!light)best.plan.label=single?'单图仿色 · 假设底片':'深度仿色 · A → B';
+   if(!light)best.plan.label=single?(ask?'单图仿色 · 假设底片':'单图数值精修 · 假设底片'):(ask?'深度仿色 · A → B':'数值精修 · A → B');
    const analysis=ask?(light?photographer.lighting(goal,best,{sharedReturn,limitWash,aligned}):
      photographer.color(goal,measure(best.image),best,single)):undefined;
    const midtones=proofInput?{goal:goal.q[2],before:measure(first.image).q[2],after:measure(best.image).q[2]}:null;

@@ -133,3 +133,31 @@ console.log('PASS strong reference casts, reversible controls, identity and mult
  }
  console.log('PASS compressed texture, edge isolation, neutral offset and identity');
 }
+{
+ // 6-sector hue isolation: green and blue must shift independently without cross-bleed.
+ const src=strip([[72,162,82],[72,118,186]],48);
+ const ref=strip([[112,168,62],[54,108,214]],48);
+ const [greenOut,blueOut]=pixels(transfer(src,[ref],100,0));
+ assert.ok(greenOut[0]>85&&greenOut[2]<75,'Green sector should warm toward yellow-green');
+ assert.ok(blueOut[2]>200&&blueOut[2]-blueOut[0]>129,'Blue sector should deepen without pulling green');
+ // Soft gamut mapping: bright saturated warm highlight keeps R >= G >= B under lift.
+ const hiSrc=strip([[244,198,158],[120,120,120]],32);
+ const hiRef=strip([[254,230,210],[185,185,185]],32);
+ const [hiOut]=pixels(transfer(hiSrc,[hiRef],100,100));
+ assert.ok(hiOut[0]>=hiOut[1]&&hiOut[1]>=hiOut[2],'Highlight gamut fit preserves hue order');
+ // Semantic-aware tone curve: different backdrop ratios must not blow out subject luma.
+ const mkPortrait=(bgCount,bgVal,fgVal)=>{
+   const w=100,h=10,img=new ImageData(w,h),bg=new Uint8Array(w*h),empty=new Uint8Array(w*h),cloth=new Uint8Array(w*h);
+   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+     const i=y*w+x,isBg=x<bgCount,v=isBg?bgVal:fgVal;
+     img.data.set([v,v,v,255],i*4);
+     if(isBg)bg[i]=255;else cloth[i]=255;
+   }
+   engine.rememberSkin(img,{w,h,rect:[0,0,w,h],masks:[bg,empty,empty,empty,cloth]});
+   return img;
+ };
+ const darkBgA=mkPortrait(75,28,135),brightBgB=mkPortrait(25,225,135);
+ const fgOut=pixels(transfer(darkBgA,[brightBgB],0,100))[90][0];
+ assert.ok(Math.abs(fgOut-135)<=36,'Semantic tone weighting limits backdrop-driven subject shift: '+fgOut);
+ console.log('PASS 6-sector hue isolation, soft gamut fit and semantic tone weighting');
+}

@@ -88,3 +88,19 @@
 .v-pv-check{position:absolute;top:7px;right:7px;width:24px;height:24px;border-radius:50%;border:2px solid rgba(255,255,255,.78);background:rgba(8,14,26,.65);color:#fff;font-size:14px;font-weight:800;display:flex;align-items:center;justify-content:center}
 .v-pv-card.sel .v-pv-check{background:#2cb6ff;border-color:#c6f0ff;color:#041222}
 .v-pv-lbl{position:absolute;left:0;right:0;bottom:0;padding:4px 8px;font-size:11px;color:#eaf3ff;background:linear-gradient(transparent,rgba(5,10,20,.88));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v-ck-btn.active{border-color:#4ea1ff;color:#d8ecff;background:rgba(78,161,255,.16)}
+.v-batch-row{display:grid;grid-template-columns:1fr 220px;gap:10px;margin-top:8px}
+.v-batch-row textarea{width:100%;min-height:66px;resize:vertical;background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:8px;padding:8px 10px;font:12.5px/1.45 inherit}
+.v-batch-side{display:flex;flex-direction:column;gap:8px}
+.v-batch-side input,.v-tr-row select{background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:8px;padding:7px 10px;font:12.5px inherit}
+.v-q-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;font-size:12px;color:#b8cbe2;flex-wrap:wrap}
+.v-q-ops{display:flex;gap:6px}
+.v-q-logs{margin-top:6px;max-height:130px;overflow:auto;display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid rgba(110,145,195,.18)}
+.v-q-log{display:flex;align-items:center;gap:8px;font-size:12px;color:#c8daf0}
+.v-q-log b{width:14px;text-align:center}
+.v-q-log.s-done b{color:#5ad497}.v-q-log.s-skipped b{color:#8fa6c2}.v-q-log.s-failed b{color:#ff7b82}
+.v-q-log span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-q-log em{font-style:normal;background:#1f2e45;color:#9fc6f5;padding:1px 6px;border-radius:999px;font-size:11px}
+.v-q-log small{color:#8da3bf;white-space:nowrap}
+.v-tr-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.v-tr-row label{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#c7d9ee}

@@ -165,86 +165,171 @@ function enabledAcr(plan,off){
 // not reconstruct the camera profile or the raw sensor matrix.
 function calibrationLut(values){
  if(!values||!Object.values(values).some(Boolean))return null;
- const primaries=['红','绿','蓝'];
- const lut=Array.from({length:360},(_,h)=>{
-   let dh=0,ds=0;
-   primaries.forEach((c,i)=>{
-     const d=Math.abs(h-i*120),w=clamp(1-Math.min(d,360-d)/120);
-     dh+=w*(values[c+'原色色相']||0)*.3;
-     ds+=w*(values[c+'原色饱和度']||0)/100;
-   });
-   return [dh,ds];
- });
+ const rH=(values['红原色色相']||0)*.3,rS=(values['红原色饱和度']||0)/100;
+ const gH=(values['绿原色色相']||0)*.3,gS=(values['绿原色饱和度']||0)/100;
+ const bH=(values['蓝原色色相']||0)*.3,bS=(values['蓝原色饱和度']||0)/100;
+ const lut=new Float32Array(720);
+ for(let h=0;h<360;h++){
+   const d0=Math.min(h,360-h),w0=d0<120?1-d0/120:0;
+   const d1=Math.abs(h-120),w1=d1<120?1-d1/120:0;
+   const d2=Math.abs(h-240),w2=d2<120?1-d2/120:0;
+   lut[h*2]=w0*rH+w1*gH+w2*bH;
+   lut[h*2+1]=w0*rS+w1*gS+w2*bS;
+ }
  return {lut,tint:(values['阴影色调']||0)/800};
 }
 function renderAcr(input,plan,group,probe){
  const has=k=>group==='all'||group===k,base=plan.basic||{},out=new ImageData(input.width,input.height);
  const calibration=has('calibration')&&calibrationLut(plan.calibration);
  const enabled=has('tone'),value=k=>enabled?base[k]||0:0;
- const {hsl,rgb,hues}=lensReader,scale=2**clamp(value('曝光 EV')/2.2,-5,5);
+ const {rgb,hues}=lensReader;
+ const evVal=value('曝光 EV'),scale=2**clamp(evVal/2.2,-5,5);
+ const cCon=value('对比度')/100,cSh=value('阴影')*.015,cHi=value('高光')*.015;
+ const cBlk=value('黑色')*.002,cWht=value('白色')*.002;
+ const hasTone=enabled&&(evVal!==0||cCon!==0||cSh!==0||cHi!==0||cBlk!==0||cWht!==0);
+ const satRaw=value('饱和度'),vibVal=value('自然饱和度')/100;
  // For a single-palette grade, suppress original colours before the
  // channel curves so the reference cast survives desaturation.
- const mono=plan.palette&&value('饱和度')<0?-value('饱和度')/100:0;
- const curves=Object.fromEntries(Object.entries(plan.curves||{}).map(([k,p])=>[k,table(p)]));
- const cr=(k,x)=>curves[k]?curves[k][round(clamp(x)*255)]/255:x;
- const ramps=plan.grades?.map(([h,s,l])=>rgb(h||0,clamp((s||0)/100),.5).map(v=>(v-.5)*.38+(l||0)/350));
- const weights=Array.from({length:360},(_,h)=>{
-   let j=hues.findIndex(q=>q>h);if(j===-1)j=8;
-   const k=j-1,w=(h-hues[k])/((hues[j]||360)-hues[k]);
-   return plan.hsl?.map(row=>(row[k]||0)*(1-w)+(row[j%8]||0)*w)||[0,0,0];
- });
- function fall(v,[a,b,c,d]){
+ const mono=plan.palette&&satRaw<0?-satRaw/100:0;
+ const satAdd=(mono?0:satRaw)/100;
+ const rawCurves=has('curve')&&plan.curves;
+ const cRGB=rawCurves?.RGB?table(rawCurves.RGB):null;
+ const cR=rawCurves?.['红']?table(rawCurves['红']):null;
+ const cG=rawCurves?.['绿']?table(rawCurves['绿']):null;
+ const cB=rawCurves?.['蓝']?table(rawCurves['蓝']):null;
+ const hasCurve=!!(cRGB||cR||cG||cB);
+ const refine=(base['优化饱和度']??100)/100,invRefine=1-refine;
+ const cRGB0=cRGB?cRGB[0]/255:0;
+ const hasMixer=!!(has('mixer')&&plan.hsl&&plan.hsl.some(row=>row&&row.some(Boolean)));
+ let weights=null;
+ if(hasMixer){
+   weights=new Float32Array(1080);
+   for(let h=0;h<360;h++){
+     let j=hues.findIndex(q=>q>h);if(j===-1)j=8;
+     const k=j-1,w=(h-hues[k])/((hues[j]||360)-hues[k]),j8=j%8,o=h*3;
+     for(let m=0;m<3;m++)weights[o+m]=(plan.hsl[m]?.[k]||0)*(1-w)+(plan.hsl[m]?.[j8]||0)*w;
+   }
+ }
+ const points=has('point')&&plan.points?.length?plan.points:null;
+ const needHsl=!!(hasMixer||satAdd!==0||vibVal!==0||points||probe?.pick);
+ const rawGrades=has('grade')&&plan.grades?.length?plan.grades:null;
+ let ramps=null,rampCount=0;
+ if(rawGrades){
+   const tmp=[];
+   for(let i=0;i<rawGrades.length;i++){
+     const g=rawGrades[i];
+     if(!g)continue;
+     const rr=rgb(g[0]||0,clamp((g[1]||0)/100),.5),dl=(g[2]||0)/350;
+     tmp.push((rr[0]-.5)*.38+dl,(rr[1]-.5)*.38+dl,(rr[2]-.5)*.38+dl);
+   }
+   if(tmp.some(Boolean)){ramps=new Float32Array(tmp);rampCount=tmp.length/3}
+ }
+ const gradeBal=(base['平衡']||0)*.002,gradePow=3-clamp((base['混合']??50)/100);
+ function fall(v,r){
+   const a=r[0],b=r[1],c=r[2],d=r[3];
    if(v<b)return b===a?0:clamp((v-a)/(b-a));
    return v<=c?1:d===c?0:clamp((d-v)/(d-c));
  }
- for(let j=0;j<input.data.length;j+=4){
-   let c=[input.data[j]/255,input.data[j+1]/255,input.data[j+2]/255];
+ const src=input.data,dst=out.data,len=src.length;
+ const calLut=calibration?calibration.lut:null,calTint=calibration?calibration.tint:0;
+ for(let j=0;j<len;j+=4){
+   const sr=src[j],sg=src[j+1],sb=src[j+2];
+   let r=sr/255,g=sg/255,b=sb/255;
    if(mono){
-     const y=enc(.2126*lin[input.data[j]]+.7152*lin[input.data[j+1]]+.0722*lin[input.data[j+2]])/255;
-     c=c.map(v=>v+(y-v)*mono);
+     const ym=enc(.2126*lin[sr]+.7152*lin[sg]+.0722*lin[sb])/255;
+     r+=(ym-r)*mono;g+=(ym-g)*mono;b+=(ym-b)*mono;
    }
-   let y=.213*c[0]+.715*c[1]+.072*c[2];
-   if(enabled){
-     const d=toneOffset(y,base);
-     c=c.map(v=>clamp(v*scale+d));
+   if(hasTone){
+     const y=.213*r+.715*g+.072*b,iy=1-y,iy2=iy*iy,y2=y*y;
+     const d=(y-.5)*cCon+(cSh*iy2*iy*y+cHi*y2*y*iy)+(cBlk*iy2*iy2*iy+cWht*y2*y2*y);
+     r=clamp(r*scale+d);g=clamp(g*scale+d);b=clamp(b*scale+d);
    }
-   if(has('curve')&&plan.curves){
-     const hi=Math.max(...c),refine=(base['优化饱和度']??100)/100;
-     c=c.map((v,k)=>cr(['红','绿','蓝'][k],cr('RGB',v)*refine+(hi?v*cr('RGB',hi)/hi:cr('RGB',0))*(1-refine)));
-   }
-   let [h,s,l]=hsl(c);
-   if(has('mixer')){
-     const [dh,ds,dl]=weights[Math.floor(h)%360],f=clamp(5*s);
-     h=(h+dh*.35*f+360)%360;s=clamp(s*(1+ds/100));l=clamp(l+dl*f*.0025);
-   }
-   s=clamp(s*(1+(mono?0:value('饱和度'))/100+(1-s)*value('自然饱和度')/100));
-   if(has('point')&&plan.points){
-     const H=h,S=s,L=l;
-     if(probe?.pick){probe.hsl=[H,S,L];return}
-     for(const p of plan.points){
-       const k=.5+p.RangeAmount,w=(p.neutral?1:fall(.5+(((H/360-p.SrcHue/6+1.5)%1)-.5)/k,p.HueRange)*clamp(S*5))*
-         fall(p.SrcSat+(S-p.SrcSat)/k,p.SatRange)*fall(p.SrcLum+(L-p.SrcLum)/k,p.LumRange);
-       if(probe?.point===p)probe.weights[j/4]=w;
-       h=(h+w*p.HueShift*60+360)%360;s+=w*p.SatScale*S;l+=w*p.LumScale*.25;
+   if(hasCurve){
+     if(cRGB){
+       if(invRefine){
+         const hi=r>g?(r>b?r:b):(g>b?g:b);
+         const sHi=hi?cRGB[round(clamp(hi)*255)]/(255*hi):0;
+         r=cRGB[round(clamp(r)*255)]/255*refine+(hi?r*sHi:cRGB0)*invRefine;
+         g=cRGB[round(clamp(g)*255)]/255*refine+(hi?g*sHi:cRGB0)*invRefine;
+         b=cRGB[round(clamp(b)*255)]/255*refine+(hi?b*sHi:cRGB0)*invRefine;
+       }else{
+         r=cRGB[round(clamp(r)*255)]/255;
+         g=cRGB[round(clamp(g)*255)]/255;
+         b=cRGB[round(clamp(b)*255)]/255;
+       }
      }
+     if(cR)r=cR[round(clamp(r)*255)]/255;
+     if(cG)g=cG[round(clamp(g)*255)]/255;
+     if(cB)b=cB[round(clamp(b)*255)]/255;
    }
-   c=rgb(h,clamp(s),clamp(l));
-   if(has('grade')&&ramps){
-     const z=clamp(l-(base['平衡']||0)*.002),mix=clamp((base['混合']??50)/100);
-     const w=[(1-z)**(3-mix),4*z*(1-z),z**(3-mix),1];
-     ramps.forEach((v,i)=>{for(let k=0;k<3;k++)c[k]+=v[k]*w[i]});
+   let l;
+   if(needHsl){
+     const max=r>g?(r>b?r:b):(g>b?g:b),min=r<g?(r<b?r:b):(g<b?g:b),d=max-min;
+     l=(max+min)*.5;
+     let h=0,s=0;
+     if(d>=1e-7){
+       h=((max===r?(g-b)/d:max===g?2+(b-r)/d:4+(r-g)/d)*60+360)%360;
+       s=d/(1-Math.abs(2*l-1));
+     }
+     if(hasMixer){
+       const o=(Math.floor(h)%360)*3,f=s<.2?5*s:1;
+       h=(h+weights[o]*.35*f+360)%360;
+       s=clamp(s*(1+weights[o+1]/100));
+       l=clamp(l+weights[o+2]*f*.0025);
+     }
+     if(satAdd||vibVal)s=clamp(s*(1+satAdd+(1-s)*vibVal));
+     if(points||probe?.pick){
+       const H=h,S=s,L=l;
+       if(probe?.pick){probe.hsl=[H,S,L];return}
+       if(points){
+         for(let pi=0;pi<points.length;pi++){
+           const p=points[pi],k=.5+p.RangeAmount;
+           const w=(p.neutral?1:fall(.5+(((H/360-p.SrcHue/6+1.5)%1)-.5)/k,p.HueRange)*clamp(S*5))*
+             fall(p.SrcSat+(S-p.SrcSat)/k,p.SatRange)*fall(p.SrcLum+(L-p.SrcLum)/k,p.LumRange);
+           if(probe?.point===p)probe.weights[j>>2]=w;
+           if(w){h=(h+w*p.HueShift*60+360)%360;s+=w*p.SatScale*S;l+=w*p.LumScale*.25}
+         }
+       }
+     }
+     s=clamp(s);l=clamp(l);
+     const a=s*(l<.5?l:1-l),h30=h/30;
+     const k0=h30%12,k8=(8+h30)%12,k4=(4+h30)%12;
+     r=l-a*Math.max(-1,Math.min(k0-3,9-k0,1));
+     g=l-a*Math.max(-1,Math.min(k8-3,9-k8,1));
+     b=l-a*Math.max(-1,Math.min(k4-3,9-k4,1));
+   }else if(ramps){
+     const max=r>g?(r>b?r:b):(g>b?g:b),min=r<g?(r<b?r:b):(g<b?g:b);
+     l=(max+min)*.5;
    }
-   if(calibration){
-     const [h0,s0,l0]=hsl(c.map(v=>clamp(v)));
-     const [dh,ds]=calibration.lut[Math.floor(h0)%360];
-     const tint=calibration.tint*(1-l0)**3;
-     c=rgb((h0+dh+360)%360,clamp(s0*(1+ds)),l0);
-     c[0]+=tint*.5;c[1]-=tint*.5;c[2]+=tint*.5;
+   if(ramps){
+     const z=clamp(l-gradeBal),w0=(1-z)**gradePow,w1=4*z*(1-z),w2=z**gradePow;
+     r+=ramps[0]*w0;g+=ramps[1]*w0;b+=ramps[2]*w0;
+     if(rampCount>1){r+=ramps[3]*w1;g+=ramps[4]*w1;b+=ramps[5]*w1}
+     if(rampCount>2){r+=ramps[6]*w2;g+=ramps[7]*w2;b+=ramps[8]*w2}
+     if(rampCount>3){r+=ramps[9];g+=ramps[10];b+=ramps[11]}
    }
-   for(let k=0;k<3;k++)out.data[j+k]=255*c[k];
-   out.data[j+3]=255;
+   if(calLut){
+     const cr0=clamp(r),cg0=clamp(g),cb0=clamp(b);
+     const max=cr0>cg0?(cr0>cb0?cr0:cb0):(cg0>cb0?cg0:cb0);
+     const min=cr0<cg0?(cr0<cb0?cr0:cb0):(cg0<cb0?cg0:cb0);
+     const l0=(max+min)*.5,d=max-min;
+     let h0=0,s0=0;
+     if(d>=1e-7){
+       h0=((max===cr0?(cg0-cb0)/d:max===cg0?2+(cb0-cr0)/d:4+(cr0-cg0)/d)*60+360)%360;
+       s0=d/(1-Math.abs(2*l0-1));
+     }
+     const o=(Math.floor(h0)%360)*2;
+     const h1=(h0+calLut[o]+360)%360,s1=clamp(s0*(1+calLut[o+1]));
+     const a=s1*(l0<.5?l0:1-l0),h30=h1/30;
+     const k0=h30%12,k8=(8+h30)%12,k4=(4+h30)%12;
+     const tint=calTint*(1-l0)**3;
+     r=l0-a*Math.max(-1,Math.min(k0-3,9-k0,1))+tint*.5;
+     g=l0-a*Math.max(-1,Math.min(k8-3,9-k8,1))-tint*.5;
+     b=l0-a*Math.max(-1,Math.min(k4-3,9-k4,1))+tint*.5;
+   }
+   dst[j]=255*r;dst[j+1]=255*g;dst[j+2]=255*b;dst[j+3]=255;
  }
- if(plan.palette&&has('curve'))colorTransfer.recover(input,out,curves.RGB);
+ if(plan.palette&&cRGB)colorTransfer.recover(input,out,cRGB);
  return plan.paper?colorTransfer.restorePaper(input,out,printFrame(input)):out;
 }
 // Apply the same reference-dependent skin protection in both ACR preview surfaces.
@@ -291,7 +376,9 @@ function openAcr(){
    $('acrTabs').replaceChildren(...tabs.map(([k,t])=>btn(t,()=>show(k),k===key?'sel':'')));
    $('acrValues').innerHTML=rows.filter(([k])=>key==='all'||key===k).map(([,label,html,tip])=>'<section><h3>'+label+'</h3><p>'+tip+'</p>'+html+'</section>').join('');
    $('acrValues').scrollTop=0;
-   rendered=renderAcr(img,plan,key);slider.oninput();
+   rendered=renderAcr(img,plan,key);
+   if(currentRef()&&photo?.image)colorTransfer.protect(photo.image,img,rendered);
+   slider.oninput();
    $('acrCheck').innerHTML=previewCheck(before,previewStats(rendered));
  }
  show('all');dialog.showModal();

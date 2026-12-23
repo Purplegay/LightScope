@@ -15,27 +15,35 @@ namespace LightScope;
 // 2. 支持小红书 / B站 / 抖音链接解析（自动识别短链重定向，携带用户配置的浏览器 Cookie）
 // 3. 视频链接或本地视频自动通过本机 ffmpeg 提取高光关键帧并聚为同一组
 // 4. 所有数据 100% 存于本机，Cookie 仅在本机服务端使用，不明文回传前端
-sealed class VaultHost : IDisposable {
+sealed partial class VaultHost : IDisposable {
     readonly string rootDir;
     readonly string mediaDir;
     readonly string stagingDir;
+    readonly string inboxDir;
     readonly string vaultPath;
     readonly string cookiePath;
     readonly SemaphoreSlim gate = new(1, 1);
     readonly JsonSerializerOptions jsonOpts = new() { WriteIndented = true };
     static readonly string DesktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 
-    public VaultHost(string? customRoot = null) {
-        rootDir = customRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightScope", "Vault");
+    public VaultHost(string? customRoot = null, bool enableBridge = true) {
+        string? envRoot = Environment.GetEnvironmentVariable("LIGHTSCOPE_VAULT_DIR");
+        rootDir = customRoot ?? (!string.IsNullOrWhiteSpace(envRoot) ? envRoot : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightScope", "Vault"));
         mediaDir = Path.Combine(rootDir, "media");
         stagingDir = Path.Combine(rootDir, "staging");
+        inboxDir = Path.Combine(rootDir, "inbox");
         vaultPath = Path.Combine(rootDir, "vault.json");
         cookiePath = Path.Combine(rootDir, "cookies.json");
         Directory.CreateDirectory(mediaDir);
         Directory.CreateDirectory(stagingDir);
+        Directory.CreateDirectory(inboxDir);
+        StartSyncServices(enableBridge);
     }
 
-    public void Dispose() => gate.Dispose();
+    public void Dispose() {
+        DisposeSyncServices();
+        gate.Dispose();
+    }
 
     JsonObject LoadVaultUnsafe() {
         if (File.Exists(vaultPath)) {
@@ -105,6 +113,9 @@ sealed class VaultHost : IDisposable {
             var data = LoadVaultUnsafe();
             data["cookies"] = CookieStatusUnsafe();
             data["ffmpeg"] = ResolveFfmpeg() != null;
+            data["bridgePort"] = BridgePortActive;
+            data["inboxDir"] = inboxDir;
+            data["queue"] = BuildQueueSnapshot();
             return (200, Encoding.UTF8.GetBytes(data.ToJsonString()));
         } finally { gate.Release(); }
     }
