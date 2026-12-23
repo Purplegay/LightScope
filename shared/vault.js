@@ -32,6 +32,11 @@ const inspirationVault = (() => {
     expandedGroup: null,
     filterType: 'all', // 'all' | 'light' | 'color' | 'author' | 'collection'
     filterValue: '',
+    historyRange: 'all', // 'all' | 'today' | '7d' | '30d' | 'older'
+    platformFilter: 'all', // 'all' | 'xhs' | 'bilibili' | 'douyin' | 'local' | 'web'
+    sortOrder: 'newest', // 'newest' | 'oldest' | 'ratio'
+    linkFilter: 'all', // 'all' | 'pending' | 'failed' | 'done'
+    hideExistingLinks: false,
     search: '',
     busy: false,
     showCookies: false,
@@ -689,18 +694,46 @@ const inspirationVault = (() => {
   // ==================== 筛选与统计 ====================
   function filteredItems() {
     const q = state.search.trim().toLowerCase();
-    return state.items.filter(it => {
+    const now = Date.now();
+    const dayMs = 86400000;
+    const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+    const out = state.items.filter(it => {
       if (state.viewMode === 'starred' && !it.starred) return false;
       if (state.expandedGroup && it.groupId !== state.expandedGroup) return false;
       if (state.filterType === 'light' && it.analysis?.lightCat !== state.filterValue) return false;
       if (state.filterType === 'color' && it.analysis?.colorCat !== state.filterValue) return false;
       if (state.filterType === 'author' && (it.author || '未知作者') !== state.filterValue) return false;
       if (state.filterType === 'collection' && (it.collection || '') !== state.filterValue) return false;
+      if (state.platformFilter !== 'all' && (it.platform || 'local') !== state.platformFilter) return false;
+      if (state.historyRange !== 'all') {
+        const ts = it.createdAt || 0;
+        if (state.historyRange === 'today' && ts < todayStart.getTime()) return false;
+        if (state.historyRange === '7d' && now - ts > 7 * dayMs) return false;
+        if (state.historyRange === '30d' && now - ts > 30 * dayMs) return false;
+        if (state.historyRange === 'older' && now - ts <= 30 * dayMs) return false;
+      }
       if (q) {
         const hay = [it.title, it.author, it.collection, it.analysis?.lightCat, it.analysis?.colorCat, PLAT_LABELS[it.platform]].join(' ').toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
+    });
+    if (state.sortOrder === 'oldest') out.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    else if (state.sortOrder === 'ratio') out.sort((a, b) => parseFloat(b.analysis?.ratio || 0) - parseFloat(a.analysis?.ratio || 0));
+    else out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    return out;
+  }
+
+  function linkInHistory(link) {
+    if (link.status === 'done' || link.status === 'skipped') return true;
+    const u = (link.url || '').split('#')[0];
+    const m = u.match(/(?:explore|discovery\/item)\/([a-f0-9]{24})/i);
+    const nid = m ? m[1].toLowerCase() : '';
+    return state.items.some(it => {
+      const su = it.sourceUrl || '';
+      if (!su) return false;
+      if (nid && su.toLowerCase().includes(nid)) return true;
+      return su === u;
     });
   }
 
@@ -924,6 +957,17 @@ const inspirationVault = (() => {
         <div class="v-q-bar">
           <span>列表共 <b>${state.links.length}</b> 条 · 待解析 <b>${pendingLinksCount}</b> · 进行中 <b>${activeLinksCount}</b> · 已选 <b>${state.selectedLinks.size}</b></span>
           <div class="v-q-ops">
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb6d4">筛选
+              <select id="vaultLinkFilterSel" style="padding:3px 6px;font-size:11.5px;background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:6px">
+                <option value="all"${state.linkFilter === 'all' ? ' selected' : ''}>全部状态</option>
+                <option value="pending"${state.linkFilter === 'pending' ? ' selected' : ''}>仅待解析</option>
+                <option value="failed"${state.linkFilter === 'failed' ? ' selected' : ''}>仅失败</option>
+                <option value="done"${state.linkFilter === 'done' ? ' selected' : ''}>仅已收录</option>
+              </select>
+            </label>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb6d4;cursor:pointer">
+              <input id="vaultHideHistCk" type="checkbox"${state.hideExistingLinks ? ' checked' : ''} style="margin:0;accent-color:#4ea1ff"> 隐藏历史已藏
+            </label>
             <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb6d4">间隔
               <select id="vaultIntervalSel" style="padding:3px 6px;font-size:11.5px;background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:6px">
                 ${[3, 6, 10, 15, 25].map(s => `<option value="${s}"${(q?.intervalSeconds || 6) === s ? ' selected' : ''}>${s}s±随机</option>`).join('')}
@@ -940,11 +984,20 @@ const inspirationVault = (() => {
             <button type="button" data-vact="toggleAuto">收起</button>
           </div>
         </div>
-        ${state.links.length ? `
+        ${(() => {
+          const shownLinks = state.links.filter(l => {
+            if (state.hideExistingLinks && linkInHistory(l)) return false;
+            if (state.linkFilter === 'pending' && !(l.status === 'pending' || (!queueRunning && (l.status === 'queued' || l.status === 'parsing')))) return false;
+            if (state.linkFilter === 'failed' && l.status !== 'failed') return false;
+            if (state.linkFilter === 'done' && !(l.status === 'done' || l.status === 'skipped')) return false;
+            return true;
+          });
+          return shownLinks.length ? `
           <div class="v-link-list">
-            ${state.links.map(l => {
+            ${shownLinks.map(l => {
               const checked = state.selectedLinks.has(l.id);
-              const busyItem = l.status === 'queued' || l.status === 'parsing';
+              const busyItem = queueRunning && (l.status === 'queued' || l.status === 'parsing');
+              const inHist = linkInHistory(l);
               return `
                 <div class="v-link-row st-${esc(l.status)}">
                   <input type="checkbox" data-vact="lnkToggle" data-val="${esc(l.id)}" ${checked ? 'checked' : ''}>
@@ -953,6 +1006,7 @@ const inspirationVault = (() => {
                     <div class="v-lnk-title">
                       <b>${esc(l.title || l.url)}</b>
                       ${l.collection ? `<em>${esc(l.collection)}</em>` : ''}
+                      ${inHist && l.status === 'pending' ? '<em>历史已有</em>' : ''}
                       ${l.author ? `<small>@${esc(l.author)}</small>` : ''}
                     </div>
                     <div class="v-lnk-url"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a> · <span>${esc(l.message || '')}</span></div>
@@ -965,7 +1019,8 @@ const inspirationVault = (() => {
                 </div>`;
             }).join('')}
           </div>
-        ` : '<div class="v-empty-mini" style="margin-top:8px">暂无待解析链接。在小红书群聊点「提取到列表」或在上方粘贴链接即可排入这里。</div>'}
+        ` : '<div class="v-empty-mini" style="margin-top:8px">当前筛选条件下暂无链接。</div>';
+        })()}
       </div>
     ` : '';
 
@@ -1006,6 +1061,26 @@ const inspirationVault = (() => {
         </div>
         <div class="v-toolbar">
           <input id="vaultSearch" type="search" value="${esc(state.search)}" placeholder="搜索标题、作者、光比或调色标签…">
+          <select id="vaultHistorySel" title="按收藏时间过滤" style="background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:8px;padding:6px 8px;font:12px inherit">
+            <option value="all"${state.historyRange === 'all' ? ' selected' : ''}>全部时间</option>
+            <option value="today"${state.historyRange === 'today' ? ' selected' : ''}>今天收藏</option>
+            <option value="7d"${state.historyRange === '7d' ? ' selected' : ''}>近 7 天</option>
+            <option value="30d"${state.historyRange === '30d' ? ' selected' : ''}>近 30 天</option>
+            <option value="older"${state.historyRange === 'older' ? ' selected' : ''}>30 天前历史</option>
+          </select>
+          <select id="vaultPlatSel" title="按来源平台过滤" style="background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:8px;padding:6px 8px;font:12px inherit">
+            <option value="all"${state.platformFilter === 'all' ? ' selected' : ''}>全部平台</option>
+            <option value="xhs"${state.platformFilter === 'xhs' ? ' selected' : ''}>小红书</option>
+            <option value="bilibili"${state.platformFilter === 'bilibili' ? ' selected' : ''}>B站</option>
+            <option value="douyin"${state.platformFilter === 'douyin' ? ' selected' : ''}>抖音</option>
+            <option value="local"${state.platformFilter === 'local' ? ' selected' : ''}>本地</option>
+            <option value="web"${state.platformFilter === 'web' ? ' selected' : ''}>网页</option>
+          </select>
+          <select id="vaultSortSel" title="排序方式" style="background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:8px;padding:6px 8px;font:12px inherit">
+            <option value="newest"${state.sortOrder === 'newest' ? ' selected' : ''}>最新优先</option>
+            <option value="oldest"${state.sortOrder === 'oldest' ? ' selected' : ''}>最早优先</option>
+            <option value="ratio"${state.sortOrder === 'ratio' ? ' selected' : ''}>高光比优先</option>
+          </select>
           <input id="vaultAuthorInput" type="text" placeholder="本地导入作者名（选填）">
           <span class="v-status">${esc(state.statusText || (state.ffmpeg ? '视频关键帧引擎就绪 (FFmpeg)' : '提示：未检测到 FFmpeg，视频链接将仅存封面'))}</span>
         </div>
@@ -1021,6 +1096,16 @@ const inspirationVault = (() => {
 
     const searchEl = body.querySelector('#vaultSearch');
     if (searchEl) searchEl.oninput = e => { state.search = e.target.value; render(); };
+    const histSel = body.querySelector('#vaultHistorySel');
+    if (histSel) histSel.onchange = e => { state.historyRange = e.target.value; render(); };
+    const platSel = body.querySelector('#vaultPlatSel');
+    if (platSel) platSel.onchange = e => { state.platformFilter = e.target.value; render(); };
+    const sortSel = body.querySelector('#vaultSortSel');
+    if (sortSel) sortSel.onchange = e => { state.sortOrder = e.target.value; render(); };
+    const lnkFilt = body.querySelector('#vaultLinkFilterSel');
+    if (lnkFilt) lnkFilt.onchange = e => { state.linkFilter = e.target.value; render(); };
+    const hideHist = body.querySelector('#vaultHideHistCk');
+    if (hideHist) hideHist.onchange = e => { state.hideExistingLinks = !!e.target.checked; render(); };
     const intSel = body.querySelector('#vaultIntervalSel');
     if (intSel) intSel.onchange = async e => {
       const seconds = Number(e.target.value) || 6;
