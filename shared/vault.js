@@ -927,6 +927,7 @@ const inspirationVault = (() => {
             <button type="button" class="main" data-vact="lnkParseSel" ${state.selectedLinks.size ? '' : 'disabled'}>解析已选 (${state.selectedLinks.size})</button>
             <button type="button" data-vact="lnkParseAll" ${pendingLinksCount ? '' : 'disabled'}>全部解析 (${pendingLinksCount})</button>
             <button type="button" data-vact="lnkClearDone">清空已收录</button>
+            <button type="button" data-vact="lnkClearFailed" ${failedLinksCount ? '' : 'disabled'}>清空失败 (${failedLinksCount})</button>
             <button type="button" data-vact="toggleAuto">收起</button>
           </div>
         </div>
@@ -1058,6 +1059,10 @@ const inspirationVault = (() => {
       else if (act === 'lnkPreviewOne') previewLinkById(val);
       else if (act === 'lnkDelOne') removeLinks({ id: val });
       else if (act === 'lnkClearDone') removeLinks({ clearDone: true });
+      else if (act === 'lnkClearFailed') {
+        const ids = state.links.filter(x => x.status === 'failed').map(x => x.id);
+        if (ids.length) removeLinks({ ids, clearFailed: true });
+      }
       else if (act === 'qRetry') queueAction('retry-failed');
       else if (act === 'qClear') queueAction('clear-logs');
       else if (act === 'expBackup') exportVault('backup');

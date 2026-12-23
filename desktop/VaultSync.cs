@@ -374,6 +374,7 @@ sealed partial class VaultHost {
         var req = JsonNode.Parse(reqBody)?.AsObject();
         if (req == null) return Err(400, "无效的 JSON 请求");
         bool clearDone = req["clearDone"]?.GetValue<bool>() == true;
+        bool clearFailed = req["clearFailed"]?.GetValue<bool>() == true;
         bool clearAll = req["clearAll"]?.GetValue<bool>() == true;
         var idSet = req["ids"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
         string singleId = req["id"]?.GetValue<string>() ?? "";
@@ -391,6 +392,7 @@ sealed partial class VaultHost {
                 string st = o["status"]?.GetValue<string>() ?? "";
                 if (clearAll) continue;
                 if (clearDone && st is "done" or "skipped") continue;
+                if (clearFailed && st == "failed") continue;
                 if (idSet.Contains(lid)) continue;
                 next.Add(o.DeepClone());
             }
