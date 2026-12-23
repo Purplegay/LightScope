@@ -127,3 +127,14 @@
 .v-prog-head span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .v-prog-track{height:7px;background:#162236;border-radius:999px;overflow:hidden;border:1px solid #243754}
 .v-prog-track i{display:block;height:100%;background:linear-gradient(90deg,#3a8dff,#5ad497);transition:width .25s ease}
+.v-lightbox{position:fixed;inset:0;z-index:999;background:rgba(4,8,16,.86);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:18px}
+.v-lb-box{background:#101724;border:1px solid #2a3c58;border-radius:14px;max-width:92vw;max-height:90vh;width:960px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+.v-lb-top{display:flex;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid #22324c;font-size:12.5px}
+.v-lb-top b{color:#eaf3ff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-lb-top span{color:#8fa8c7;font-size:11.5px;margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v-lb-stage{position:relative;flex:1;min-height:320px;display:flex;align-items:center;justify-content:center;gap:12px;padding:14px;background:#070b12;overflow:hidden}
+.v-lb-stage img{max-width:calc(100% - 108px);max-height:66vh;object-fit:contain;border-radius:8px;user-select:none}
+.v-lb-nav{width:42px;height:68px;border-radius:10px;font-size:28px;line-height:1;background:rgba(24,36,56,.85);color:#e6f2ff;border:1px solid #324a6e;cursor:pointer;flex-shrink:0}
+.v-lb-nav:disabled{opacity:.25;cursor:not-allowed}
+.v-lb-ops{display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 14px;border-top:1px solid #22324c;flex-wrap:wrap}
+.v-lb-link{color:#77b4ff;font-size:12px;text-decoration:none;margin-left:8px}

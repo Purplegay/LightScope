@@ -55,6 +55,7 @@ sealed partial class VaultHost {
     int intervalSeconds = 6; // 默认 6 秒（实际带随机抖动 5–9 秒），防小红书风控
     int cooldownSecondsLeft;
     int batchProcessed;
+    volatile bool queuePaused;
     TcpListener? bridgeListener;
 
     void StartSyncServices(bool enableBridge) {
@@ -161,6 +162,7 @@ sealed partial class VaultHost {
                 ["totalFailed"] = totalFailed,
                 ["intervalSeconds"] = intervalSeconds,
                 ["cooldownSeconds"] = cooldownSecondsLeft,
+                ["paused"] = queuePaused,
                 ["bridgePort"] = BridgePortActive,
                 ["inboxDir"] = inboxDir,
                 ["logs"] = new JsonArray(recentLogs.Take(25).Select(l => (JsonNode)new JsonObject {
@@ -469,6 +471,29 @@ sealed partial class VaultHost {
                 ["queue"] = BuildQueueSnapshot()
             }.ToJsonString())));
         }
+        if (action == "pause") {
+            queuePaused = true;
+            return Task.FromResult((200, Encoding.UTF8.GetBytes(new JsonObject {
+                ["ok"] = true, ["paused"] = true, ["queue"] = BuildQueueSnapshot()
+            }.ToJsonString())));
+        }
+        if (action == "resume") {
+            queuePaused = false;
+            return Task.FromResult((200, Encoding.UTF8.GetBytes(new JsonObject {
+                ["ok"] = true, ["paused"] = false, ["queue"] = BuildQueueSnapshot()
+            }.ToJsonString())));
+        }
+        if (action == "stop") {
+            queuePaused = false;
+            lock (queueLock) {
+                while (collectQueue.TryDequeue(out var dropped)) pendingKeys.Remove(dropped.Key);
+                cooldownSecondsLeft = 0;
+            }
+            RecoverStaleLinks();
+            return Task.FromResult((200, Encoding.UTF8.GetBytes(new JsonObject {
+                ["ok"] = true, ["stopped"] = true, ["queue"] = BuildQueueSnapshot()
+            }.ToJsonString())));
+        }
         if (action == "set-interval") {
             int sec = Math.Clamp(req?["seconds"]?.GetValue<int>() ?? 6, 2, 60);
             lock (queueLock) intervalSeconds = sec;
@@ -595,6 +620,10 @@ sealed partial class VaultHost {
             try {
                 await queueSignal.WaitAsync(ct);
             } catch (OperationCanceledException) { break; }
+            while (queuePaused && !ct.IsCancellationRequested) {
+                try { await Task.Delay(400, ct); } catch (OperationCanceledException) { break; }
+            }
+            if (ct.IsCancellationRequested) break;
             if (!collectQueue.TryDequeue(out var task)) continue;
             lock (queueLock) activeTask = task;
             await UpdateLinkStatusAsync(task.LinkId, "parsing", "正在解析并下载图片…", 0, null, null, ct);

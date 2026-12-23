@@ -30,6 +30,7 @@ const inspirationVault = (() => {
     ffmpeg: false,
     viewMode: 'groups', // 'groups' | 'all' | 'starred'
     expandedGroup: null,
+    lightboxId: null,
     filterType: 'all', // 'all' | 'light' | 'color' | 'author' | 'collection'
     filterValue: '',
     historyRange: 'all', // 'all' | 'today' | '7d' | '30d' | 'older'
@@ -343,7 +344,14 @@ const inspirationVault = (() => {
       const res = await r.json();
       if (res.ok) {
         state.queue = res.queue || state.queue;
-        toast(action === 'retry-failed' ? `已重新入队 ${res.retried || 0} 条失败项` : '已清空队列日志');
+        const msgMap = {
+          'retry-failed': `已重新入队 ${res.retried || 0} 条失败项`,
+          'pause': '已暂停解析队列（当前条目完成后停止）',
+          'resume': '已恢复继续解析',
+          'stop': '已停止队列，剩余条目已复位为待解析'
+        };
+        toast(msgMap[action] || '已清空队列日志');
+        if (action === 'stop') await pollQueue();
         render();
       }
     } catch (e) { toast(e.message); }
@@ -996,13 +1004,33 @@ const inspirationVault = (() => {
           </article>`;
       }).join('')}</div>`;
     } else {
-      const backBar = state.expandedGroup ? `<div class="v-subbar"><button data-vact="closeGroup">← 返回同组叠卡</button><span>当前组共 ${items.length} 张素材</span><button data-vact="groupToRef" data-val="${esc(state.expandedGroup)}">整组设为仿色参考 B</button></div>` : '';
+      let backBar = '';
+      if (state.expandedGroup) {
+        const allGroups = [];
+        const seenG = new Set();
+        const prevExp = state.expandedGroup;
+        state.expandedGroup = null;
+        for (const it of filteredItems()) {
+          if (!seenG.has(it.groupId)) { seenG.add(it.groupId); allGroups.push(it.groupId); }
+        }
+        state.expandedGroup = prevExp;
+        const gi = allGroups.indexOf(state.expandedGroup);
+        const prevG = gi > 0 ? allGroups[gi - 1] : '';
+        const nextG = gi >= 0 && gi < allGroups.length - 1 ? allGroups[gi + 1] : '';
+        backBar = `<div class="v-subbar">
+          <button data-vact="closeGroup">← 返回同组叠卡</button>
+          <button data-vact="openGroup" data-val="${esc(prevG)}" ${prevG ? '' : 'disabled'}>‹ 上一组</button>
+          <span>第 ${gi >= 0 ? gi + 1 : 1} / ${Math.max(1, allGroups.length)} 组 · 共 ${items.length} 张</span>
+          <button data-vact="openGroup" data-val="${esc(nextG)}" ${nextG ? '' : 'disabled'}>下一组 ›</button>
+          <button data-vact="groupToRef" data-val="${esc(state.expandedGroup)}">整组设为仿色参考 B</button>
+        </div>`;
+      }
       gridHtml = backBar + `<div class="v-grid">${items.map(it => {
         const a = it.analysis;
         const pal = (a?.palette || []).map(h => `<i style="background:${h}"></i>`).join('');
         return `
           <article class="v-card">
-            <div class="v-thumb" data-vact="toLight" data-val="${esc(it.id)}">
+            <div class="v-thumb" data-vact="openLightbox" data-val="${esc(it.id)}" title="点击查看大图并支持 ← / → 左右切换">
               <img src="${mediaUrl(it.file)}" loading="lazy" alt="${esc(it.title)}">
               <span class="v-plat p-${esc(it.platform)}">${esc(PLAT_LABELS[it.platform] || it.platform)}${it.kind === 'video_frame' ? ' · 帧' : ''}</span>
               <button class="v-star${it.starred ? ' on' : ''}" data-vact="star" data-val="${esc(it.id)}" title="星标">${it.starred ? '★' : '☆'}</button>
@@ -1091,7 +1119,7 @@ const inspirationVault = (() => {
         ${totalLinksCount ? `
           <div class="v-prog-wrap">
             <div class="v-prog-head">
-              <span>${parsingItem ? `正在解析：${esc(parsingItem.title || parsingItem.url)}` : q?.cooldownSeconds ? `防风控冷却等待 ${q.cooldownSeconds}s（剩余 ${activeLinksCount} 条）…` : activeLinksCount ? `队列排队中（剩余 ${activeLinksCount} 条）` : `列表进度 ${finishedCount} / ${totalLinksCount}（已收录 ${doneLinksCount} · 失败 ${failedLinksCount}）`}</span>
+              <span>${q?.paused ? `⏸ 已暂停解析（剩余 ${activeLinksCount} 条，点「继续解析」恢复）` : parsingItem ? `正在解析：${esc(parsingItem.title || parsingItem.url)}` : q?.cooldownSeconds ? `防风控冷却等待 ${q.cooldownSeconds}s（剩余 ${activeLinksCount} 条）…` : activeLinksCount ? `队列排队中（剩余 ${activeLinksCount} 条）` : `列表进度 ${finishedCount} / ${totalLinksCount}（已收录 ${doneLinksCount} · 失败 ${failedLinksCount}）`}</span>
               <b>${progressPct}%</b>
             </div>
             <div class="v-prog-track"><i style="width:${progressPct}%"></i></div>
@@ -1100,6 +1128,10 @@ const inspirationVault = (() => {
         <div class="v-q-bar">
           <span>列表共 <b>${state.links.length}</b> 条 · 待解析 <b>${pendingLinksCount}</b> · 进行中 <b>${activeLinksCount}</b> · 已选 <b>${state.selectedLinks.size}</b></span>
           <div class="v-q-ops">
+            ${queueRunning || q?.paused ? (q?.paused
+              ? '<button type="button" class="main" data-vact="qResume">▶ 继续解析</button>'
+              : '<button type="button" data-vact="qPause">⏸ 暂停解析</button>') : ''}
+            ${queueRunning || q?.paused ? '<button type="button" class="danger" data-vact="qStop">⏹ 停止队列</button>' : ''}
             <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:#9fb6d4">筛选
               <select id="vaultLinkFilterSel" style="padding:3px 6px;font-size:11.5px;background:#0e1522;color:#e8f2ff;border:1px solid #2b3c58;border-radius:6px">
                 <option value="all"${state.linkFilter === 'all' ? ' selected' : ''}>全部状态</option>
@@ -1236,6 +1268,36 @@ const inspirationVault = (() => {
         ${sidebarHtml}
         <section class="v-content">${previewHtml}${gridHtml}</section>
       </div>
+      ${(() => {
+        if (!state.lightboxId) return '';
+        const lbIdx = items.findIndex(x => x.id === state.lightboxId);
+        if (lbIdx < 0) return '';
+        const cur = items[lbIdx];
+        const prevId = lbIdx > 0 ? items[lbIdx - 1].id : '';
+        const nextId = lbIdx < items.length - 1 ? items[lbIdx + 1].id : '';
+        return `
+          <div class="v-lightbox" data-vact="closeLightbox">
+            <div class="v-lb-box" onclick="event.stopPropagation()">
+              <div class="v-lb-top">
+                <b>${esc(cur.title || '灵感预览')} (${lbIdx + 1} / ${items.length})</b>
+                <span>@${esc(cur.author || '未知')}${cur.analysis ? ` · 光比 ${esc(cur.analysis.ratio)} · ${esc(cur.analysis.lightCat)} · ${esc(cur.analysis.colorCat)}` : ''}</span>
+                <button type="button" data-vact="closeLightbox">× 关闭</button>
+              </div>
+              <div class="v-lb-stage">
+                <button type="button" class="v-lb-nav" data-vact="openLightbox" data-val="${esc(prevId)}" ${prevId ? '' : 'disabled'} title="上一张 (←)">‹</button>
+                <img src="${mediaUrl(cur.file)}" alt="${esc(cur.title)}">
+                <button type="button" class="v-lb-nav" data-vact="openLightbox" data-val="${esc(nextId)}" ${nextId ? '' : 'disabled'} title="下一张 (→)">›</button>
+              </div>
+              <div class="v-lb-ops">
+                <button type="button" class="main" data-vact="toLight" data-val="${esc(cur.id)}">送入布光拆解</button>
+                <button type="button" data-vact="toRef" data-val="${esc(cur.id)}">设为仿色参考 B</button>
+                <button type="button" data-vact="splitItem" data-val="${esc(cur.id)}">拆图/去边</button>
+                <button type="button" data-vact="star" data-val="${esc(cur.id)}">${cur.starred ? '★ 已星标' : '☆ 星标'}</button>
+                ${cur.sourceUrl ? `<a class="v-lb-link" href="${esc(cur.sourceUrl)}" target="_blank" rel="noopener">打开原帖 ↗</a>` : ''}
+              </div>
+            </div>
+          </div>`;
+      })()}
     `;
 
     const searchEl = body.querySelector('#vaultSearch');
@@ -1280,7 +1342,15 @@ const inspirationVault = (() => {
       dialogEl.appendChild(zipInp);
     }
     zipInp.onchange = e => { importVaultZip(e.target.files); zipInp.value = ''; };
-    dialogEl.addEventListener('close', stopQueuePolling);
+    dialogEl.addEventListener('close', () => { state.lightboxId = null; stopQueuePolling(); });
+    dialogEl.addEventListener('keydown', e => {
+      if (!state.lightboxId) return;
+      const items = filteredItems();
+      const idx = items.findIndex(x => x.id === state.lightboxId);
+      if (e.key === 'ArrowLeft' && idx > 0) { e.preventDefault(); state.lightboxId = items[idx - 1].id; render(); }
+      else if (e.key === 'ArrowRight' && idx >= 0 && idx < items.length - 1) { e.preventDefault(); state.lightboxId = items[idx + 1].id; render(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); state.lightboxId = null; render(); }
+    });
 
     dialogEl.addEventListener('click', e => {
       const btn = e.target.closest('[data-vact]');
@@ -1324,7 +1394,12 @@ const inspirationVault = (() => {
         }
       }
       else if (act === 'qRetry') queueAction('retry-failed');
+      else if (act === 'qPause') queueAction('pause');
+      else if (act === 'qResume') queueAction('resume');
+      else if (act === 'qStop') queueAction('stop');
       else if (act === 'qClear') queueAction('clear-logs');
+      else if (act === 'openLightbox' && val) { state.lightboxId = val; render(); }
+      else if (act === 'closeLightbox') { state.lightboxId = null; render(); }
       else if (act === 'expBackup') exportVault('backup');
       else if (act === 'expHtml') exportVault('html');
       else if (act === 'expFolders') exportVault('folders');
