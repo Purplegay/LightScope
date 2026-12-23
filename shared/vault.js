@@ -1444,6 +1444,10 @@ const inspirationVault = (() => {
       </div>
     ` : '';
 
+    const activeFilterTip = (state.filterType !== 'all' || state.historyRange !== 'all' || state.platformFilter !== 'all' || state.search.trim())
+      ? `<div class="v-subbar" style="margin-bottom:10px"><span>当前筛选：${state.filterType !== 'all' ? `${{ light: '光比', color: '调色', author: '作者', collection: '合集' }[state.filterType] || ''}「${esc(state.filterValue)}」` : ''}${state.historyRange !== 'all' ? ` · 时间` : ''}${state.platformFilter !== 'all' ? ` · ${esc(PLAT_LABELS[state.platformFilter] || state.platformFilter)}` : ''}${state.search.trim() ? ` · 搜索「${esc(state.search.trim())}」` : ''}（共 ${items.length} 张）</span><button type="button" data-vact="clearFilter">× 清除筛选看全部</button></div>`
+      : '';
+
     body.innerHTML = `
       <div class="v-top">
         <div class="v-ingest-row">
@@ -1490,7 +1494,7 @@ const inspirationVault = (() => {
       </div>
       <div class="v-main">
         ${sidebarHtml}
-        <section class="v-content">${previewHtml}${gridHtml}</section>
+        <section class="v-content">${activeFilterTip}${previewHtml}${gridHtml}</section>
       </div>
       ${(() => {
         if (!state.lightboxId) return '';
@@ -1746,7 +1750,21 @@ const inspirationVault = (() => {
       else if (act === 'delCol') deleteCollection(val);
       else if (act === 'clearEmptyCols') clearEmptyCollections();
       else if (act === 'toggleAuthors') { state.showAllAuthors = !state.showAllAuthors; render(); }
-      else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
+      else if (act === 'mode') {
+        if (val === 'groups' || val === 'expanded' || val === 'all') {
+          state.filterType = 'all';
+          state.filterValue = '';
+        }
+        state.viewMode = val;
+        state.expandedGroup = null;
+        render();
+      }
+      else if (act === 'clearFilter') {
+        state.filterType = 'all'; state.filterValue = '';
+        state.historyRange = 'all'; state.platformFilter = 'all'; state.search = '';
+        state.expandedGroup = null;
+        render();
+      }
       else if (act === 'toggleExpandAll') { state.viewMode = state.viewMode === 'expanded' ? 'groups' : 'expanded'; state.expandedGroup = null; render(); }
       else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
       else if (act === 'openGroup') { state.expandedGroup = val; render(); }
