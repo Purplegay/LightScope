@@ -122,37 +122,89 @@
     } catch {}
   }
 
-  // 深度扫描右侧聊天窗口已渲染的 Vue 3 组件实例（向上追踪 14 层，覆盖 props / setupState / data / ctx / __vnode）
+  // 深度扫描右侧聊天窗口已渲染的卡片（同时兼容 Vue 3 / Vue 2 / React Fiber / DOM dataset）
   function scanVueCards() {
     if (!isChatContext()) return;
     const found = [];
     const visited = new WeakSet();
     const minX = window.innerWidth * 0.25;
     const imgs = document.querySelectorAll('img[src*="xhscdn.com"]');
+    let cardCount = 0;
     for (const img of imgs) {
       const rect = img.getBoundingClientRect();
       if (rect.left < minX || rect.width < 90 || rect.height < 90) continue;
+      cardCount++;
       let el = img;
-      for (let up = 0; up < 14 && el; up++, el = el.parentElement) {
+      const beforeCard = found.length;
+      for (let up = 0; up < 16 && el; up++, el = el.parentElement) {
+        // 1. DOM data-* attributes
+        if (el.dataset) {
+          for (const k of Object.keys(el.dataset)) {
+            const v = el.dataset[k];
+            if (isHex24(v) && /note|item|target|id/i.test(k)) {
+              found.push({ id: v.toLowerCase(), url: `https://www.xiaohongshu.com/explore/${v}`, title: '', author: '', cover: img.src });
+            } else {
+              const u = extractNoteUrlFromString(v);
+              if (u) found.push({ id: u, url: u, title: '', author: '', cover: img.src });
+            }
+          }
+        }
+        // 2. Vue 3 component & vnode
         const comp = el.__vueParentComponent;
         if (comp && !visited.has(comp)) {
           visited.add(comp);
-          const before = found.length;
           try { if (comp.props) scanObject(comp.props, found, 0); } catch {}
           try { if (comp.setupState) scanObject(comp.setupState, found, 0); } catch {}
           try { if (comp.data) scanObject(comp.data, found, 0); } catch {}
           try { if (comp.ctx) scanObject(comp.ctx, found, 0); } catch {}
-          if (found.length > before) {
-            for (let k = before; k < found.length; k++) {
-              if (!found[k].cover && img.src && !/avatar/i.test(img.src)) found[k].cover = img.src;
+        }
+        if (el.__vnode?.props && !visited.has(el.__vnode.props)) {
+          visited.add(el.__vnode.props);
+          try { scanObject(el.__vnode.props, found, 0); } catch {}
+        }
+        // 3. Vue 2 instance
+        if (el.__vue__ && !visited.has(el.__vue__)) {
+          visited.add(el.__vue__);
+          try { if (el.__vue__.$props) scanObject(el.__vue__.$props, found, 0); } catch {}
+          try { if (el.__vue__.$data) scanObject(el.__vue__.$data, found, 0); } catch {}
+        }
+        // 4. React Fiber / React Props
+        let ownKeys = [];
+        try { ownKeys = Object.keys(el); } catch {}
+        for (const k of ownKeys) {
+          if (k.startsWith('__reactProps')) {
+            const rp = el[k];
+            if (rp && !visited.has(rp)) {
+              visited.add(rp);
+              try { scanObject(rp, found, 0); } catch {}
+            }
+          } else if (k.startsWith('__reactFiber') || k.startsWith('__reactInternalInstance')) {
+            let fiber = el[k];
+            for (let step = 0; step < 12 && fiber; step++, fiber = fiber.return) {
+              if (visited.has(fiber)) break;
+              visited.add(fiber);
+              try { if (fiber.memoizedProps) scanObject(fiber.memoizedProps, found, 0); } catch {}
+              try { if (fiber.memoizedState) scanObject(fiber.memoizedState, found, 0); } catch {}
             }
           }
         }
-        const vn = el.__vnode;
-        if (vn?.props && !visited.has(vn.props)) {
-          visited.add(vn.props);
-          try { scanObject(vn.props, found, 0); } catch {}
+      }
+      if (found.length > beforeCard) {
+        for (let k = beforeCard; k < found.length; k++) {
+          if (!found[k].cover && img.src && !/avatar/i.test(img.src)) found[k].cover = img.src;
         }
+      }
+    }
+    if (cardCount > 0 && found.length === 0) {
+      // 仅在开发排障时输出首个卡片节点挂接的属性名（不含隐私）
+      const firstImg = [...imgs].find(i => { const r = i.getBoundingClientRect(); return r.left >= minX && r.width >= 90 && r.height >= 90; });
+      if (firstImg) {
+        const chain = [];
+        let p = firstImg;
+        for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
+          chain.push({ tag: p.tagName, cls: String(p.className || '').slice(0, 40), keys: Object.keys(p).filter(k => k.startsWith('__')).slice(0, 5) });
+        }
+        console.info('[LightScope] 未从群聊卡片读到 note_id，节点特征：', chain);
       }
     }
     emitNotes(found);
