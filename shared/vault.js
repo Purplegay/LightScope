@@ -43,6 +43,7 @@ const inspirationVault = (() => {
     showCookies: false,
     showAuto: false,
     showTransfer: false,
+    showAllAuthors: false,
     bridgePort: 0,
     inboxDir: '',
     queue: null,
@@ -1081,7 +1082,8 @@ const inspirationVault = (() => {
     const activeClass = (t, v = '') => (state.filterType === t && state.filterValue === v) ? ' active' : '';
     const ckDot = p => state.cookies[p]?.configured ? '<i class="v-dot on"></i>' : '<i class="v-dot"></i>';
 
-    const topAuthors = [...authorCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+    const allAuthors = [...authorCounts.entries()].sort((a, b) => b[1] - a[1]);
+    const topAuthors = state.showAllAuthors ? allAuthors : allAuthors.slice(0, 12);
 
     // 侧边多维审美分类树
     const sidebarHtml = `
@@ -1103,8 +1105,9 @@ const inspirationVault = (() => {
           ${COLOR_CATS.map(c => `<button class="v-nav${activeClass('color', c)}" data-vact="filter" data-ft="color" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colorCounts.get(c) || 0}</b></button>`).join('')}
         </div>
         <div class="v-side-block">
-          <div class="v-side-title">按作者聚合</div>
+          <div class="v-side-title">按作者聚合 (${allAuthors.length}) ${allAuthors.length > 12 ? `<button class="v-mini-add" data-vact="toggleAuthors" style="width:auto;padding:0 6px;font-size:11px">${state.showAllAuthors ? '收起' : '全部'}</button>` : ''}</div>
           ${topAuthors.length ? topAuthors.map(([a, cnt]) => `<button class="v-nav${activeClass('author', a)}" data-vact="filter" data-ft="author" data-fv="${esc(a)}"><span>${esc(a)}</span><b>${cnt}</b></button>`).join('') : '<div class="v-empty-mini">暂无作者</div>'}
+          ${!state.showAllAuthors && allAuthors.length > 12 ? `<button class="v-nav" data-vact="toggleAuthors" style="justify-content:center;color:#7ec0ff">展开其余 ${allAuthors.length - 12} 位作者 ▾</button>` : ''}
         </div>
         <div class="v-side-block">
           <div class="v-side-title">自定义审美合集 <span style="display:inline-flex;gap:4px"><button class="v-mini-add" data-vact="clearEmptyCols" title="一键清空所有 0 张的空合集" style="width:auto;padding:0 6px;font-size:11px">清零</button><button class="v-mini-add" data-vact="addCol" title="新建合集">+</button></span></div>
@@ -1739,6 +1742,7 @@ const inspirationVault = (() => {
       else if (act === 'addCol') addCollection();
       else if (act === 'delCol') deleteCollection(val);
       else if (act === 'clearEmptyCols') clearEmptyCollections();
+      else if (act === 'toggleAuthors') { state.showAllAuthors = !state.showAllAuthors; render(); }
       else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
       else if (act === 'toggleExpandAll') { state.viewMode = state.viewMode === 'expanded' ? 'groups' : 'expanded'; state.expandedGroup = null; render(); }
       else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
