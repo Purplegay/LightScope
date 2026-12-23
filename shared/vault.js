@@ -1497,6 +1497,70 @@ const inspirationVault = (() => {
     };
   }
 
+  async function readDroppedEntries(dt) {
+    const items = Array.from(dt.items || []);
+    const collected = [];
+    let hasDir = false;
+
+    async function walk(entry, prefix = '') {
+      if (!entry) return;
+      if (entry.isFile) {
+        const file = await new Promise(res => entry.file(res, () => res(null)));
+        if (file) {
+          if (prefix) {
+            try { Object.defineProperty(file, 'webkitRelativePath', { value: prefix + file.name, configurable: true }); } catch {}
+          }
+          collected.push(file);
+        }
+      } else if (entry.isDirectory) {
+        hasDir = true;
+        const reader = entry.createReader();
+        const readBatch = () => new Promise(res => reader.readEntries(res, () => res([])));
+        let batch = await readBatch();
+        while (batch && batch.length) {
+          for (const child of batch) await walk(child, prefix + entry.name + '/');
+          batch = await readBatch();
+        }
+      }
+    }
+
+    const entries = items.map(it => it.webkitGetAsEntry?.()).filter(Boolean);
+    if (entries.length) {
+      for (const ent of entries) await walk(ent, '');
+    } else {
+      for (const f of Array.from(dt.files || [])) collected.push(f);
+    }
+    return { files: collected, hasDir };
+  }
+
+  async function handleVaultDrop(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    dialogEl?.classList.remove('v-dragover');
+    if (state.busy) return;
+    const dt = e.dataTransfer;
+    if (!dt) return;
+
+    const { files, hasDir } = await readDroppedEntries(dt);
+    if (files.length) {
+      const media = files.filter(f => /\.(jpe?g|png|webp|mp4|mov|webm|mkv|m4v)$/i.test(f.name));
+      if (!media.length) { toast('拖入内容中未发现支持的图片或视频格式'); return; }
+      if (hasDir || media.length > 12) {
+        await ingestFolderFiles(media);
+      } else {
+        await ingestLocalFiles(media);
+      }
+      return;
+    }
+
+    const droppedText = (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim();
+    if (/https?:\/\//i.test(droppedText)) {
+      const inp = dialogEl.querySelector('#vaultUrlInput');
+      if (inp) inp.value = droppedText;
+      await ingestUrl();
+    }
+  }
+
   function bindDialog() {
     if (dialogEl) return;
     dialogEl = document.getElementById('vaultDialog');
@@ -1525,7 +1589,26 @@ const inspirationVault = (() => {
       dialogEl.appendChild(zipInp);
     }
     zipInp.onchange = e => { importVaultZip(e.target.files); zipInp.value = ''; };
-    dialogEl.addEventListener('close', () => { state.lightboxId = null; stopQueuePolling(); });
+    dialogEl.addEventListener('close', () => { state.lightboxId = null; dialogEl.classList.remove('v-dragover'); stopQueuePolling(); });
+    let dragDepth = 0;
+    dialogEl.addEventListener('dragenter', e => {
+      e.preventDefault();
+      dragDepth++;
+      dialogEl.classList.add('v-dragover');
+    });
+    dialogEl.addEventListener('dragover', e => {
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    });
+    dialogEl.addEventListener('dragleave', e => {
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dialogEl.classList.remove('v-dragover');
+    });
+    dialogEl.addEventListener('drop', e => {
+      dragDepth = 0;
+      handleVaultDrop(e);
+    });
     dialogEl.addEventListener('keydown', e => {
       if (!state.lightboxId) return;
       const items = filteredItems();
