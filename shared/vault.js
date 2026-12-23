@@ -28,7 +28,7 @@ const inspirationVault = (() => {
     collections: [],
     cookies: {},
     ffmpeg: false,
-    viewMode: 'groups', // 'groups' | 'all' | 'starred'
+    viewMode: 'groups', // 'groups' | 'expanded' | 'all' | 'starred'
     expandedGroup: null,
     lightboxId: null,
     filterType: 'all', // 'all' | 'light' | 'color' | 'author' | 'collection'
@@ -1085,6 +1085,7 @@ const inspirationVault = (() => {
         <div class="v-side-block">
           <div class="v-side-title">浏览方式</div>
           <button class="v-nav${state.viewMode === 'groups' && !state.expandedGroup ? ' active' : ''}" data-vact="mode" data-val="groups"><span>同组叠卡</span><b>${state.groups.length}</b></button>
+          <button class="v-nav${state.viewMode === 'expanded' && !state.expandedGroup ? ' active' : ''}" data-vact="mode" data-val="expanded"><span>同组全展开（带边框）</span><b>${state.groups.length}</b></button>
           <button class="v-nav${state.viewMode === 'all' ? ' active' : ''}" data-vact="mode" data-val="all"><span>全部单图 / 关键帧</span><b>${state.items.length}</b></button>
           <button class="v-nav${state.viewMode === 'starred' ? ' active' : ''}" data-vact="mode" data-val="starred"><span>★ 星标精选</span><b>${state.items.filter(x => x.starred).length}</b></button>
         </div>
@@ -1137,6 +1138,50 @@ const inspirationVault = (() => {
     let gridHtml = '';
     if (!items.length) {
       gridHtml = `<div class="v-empty"><h3>灵感收藏夹暂无匹配素材</h3><p>在上方粘贴 <b>小红书 / B站 / 抖音</b> 链接（自动抓高清图与视频关键帧），或点击「导入本地图/视频」、「收入当前照片」开始积累你的光比与调色审美库。</p></div>`;
+    } else if (state.viewMode === 'expanded' && !state.expandedGroup) {
+      // 一键展开全部同组，但每组用圆角边框独立围起来
+      const byGroup = new Map();
+      for (const it of items) {
+        if (!byGroup.has(it.groupId)) byGroup.set(it.groupId, []);
+        byGroup.get(it.groupId).push(it);
+      }
+      gridHtml = `<div class="v-group-list">${[...byGroup.entries()].map(([gid, arr]) => {
+        const lead = arr[0];
+        return `
+          <section class="v-group-box" data-gid="${esc(gid)}">
+            <div class="v-group-head">
+              <span class="v-plat p-${esc(lead.platform)}">${esc(PLAT_LABELS[lead.platform] || lead.platform)}</span>
+              <b>${esc((lead.title || '同组素材').replace(/\s*\(\d+\/\d+\)\s*$/, ''))}</b>
+              <small>@${esc(lead.author || '未知')} · ${arr.length} 张</small>
+              <div class="v-group-ops">
+                <button data-vact="groupToRef" data-val="${esc(gid)}">整组仿色B</button>
+                <button class="danger" data-vact="delGroup" data-val="${esc(gid)}" title="删除整组">删除整组</button>
+              </div>
+            </div>
+            <div class="v-grid">${arr.map(it => {
+              const a = it.analysis;
+              const pal = (a?.palette || []).map(h => `<i style="background:${h}"></i>`).join('');
+              return `
+                <article class="v-card">
+                  <div class="v-thumb" data-vact="openLightbox" data-val="${esc(it.id)}" title="点击查看大图并支持 ← / → 左右切换">
+                    <img src="${mediaUrl(it.file)}" loading="lazy" alt="${esc(it.title)}">
+                    <button class="v-star${it.starred ? ' on' : ''}" data-vact="star" data-val="${esc(it.id)}" title="星标">${it.starred ? '★' : '☆'}</button>
+                  </div>
+                  <div class="v-card-body">
+                    <div class="v-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
+                    <div class="v-card-meta"><span>@${esc(it.author || '未知')}</span>${a ? `<span>光比 ${esc(a.ratio)}</span>` : '<span>分析中…</span>'}</div>
+                    ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
+                    <div class="v-card-ops">
+                      <button class="main" data-vact="toLight" data-val="${esc(it.id)}" title="送入布光拆解">布光</button>
+                      <button data-vact="toRef" data-val="${esc(it.id)}" title="设为仿色参考 B">仿色B</button>
+                      <button data-vact="splitItem" data-val="${esc(it.id)}" title="自动去白/黑边或将九宫格拆成多份存库">拆图</button>
+                      <button class="danger" data-vact="delItem" data-val="${esc(it.id)}" title="删除">×</button>
+                    </div>
+                  </div>
+                </article>`;
+            }).join('')}</div>
+          </section>`;
+      }).join('')}</div>`;
     } else if (state.viewMode === 'groups' && !state.expandedGroup) {
       // 按 groupId 聚成一叠叠会话/帖子卡片
       const byGroup = new Map();
@@ -1425,6 +1470,7 @@ const inspirationVault = (() => {
             <option value="oldest"${state.sortOrder === 'oldest' ? ' selected' : ''}>最早优先</option>
             <option value="ratio"${state.sortOrder === 'ratio' ? ' selected' : ''}>高光比优先</option>
           </select>
+          <button type="button" data-vact="toggleExpandAll" class="${state.viewMode === 'expanded' ? 'main' : ''}" title="一键展开所有同组素材，并保留同组边框">${state.viewMode === 'expanded' ? '收起为叠卡' : '一键展开同组'}</button>
           <input id="vaultAuthorInput" type="text" placeholder="本地导入作者名（选填）">
           <span class="v-status">${esc(state.statusText || (state.ffmpeg ? '视频关键帧引擎就绪 (FFmpeg)' : '提示：未检测到 FFmpeg，视频链接将仅存封面'))}</span>
         </div>
@@ -1682,6 +1728,7 @@ const inspirationVault = (() => {
       else if (act === 'delCol') deleteCollection(val);
       else if (act === 'clearEmptyCols') clearEmptyCollections();
       else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
+      else if (act === 'toggleExpandAll') { state.viewMode = state.viewMode === 'expanded' ? 'groups' : 'expanded'; state.expandedGroup = null; render(); }
       else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
       else if (act === 'openGroup') { state.expandedGroup = val; render(); }
       else if (act === 'closeGroup') { state.expandedGroup = null; render(); }

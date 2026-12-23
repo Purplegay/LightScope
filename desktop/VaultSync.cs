@@ -31,6 +31,7 @@ sealed partial class VaultHost {
         public List<string> FallbackImages { get; init; } = new();
         public string CookieOverride { get; init; } = "";
         public int MaxFrames { get; init; } = 6;
+        public bool Force { get; init; }
     }
 
     sealed class QueueLogEntry {
@@ -294,12 +295,22 @@ sealed partial class VaultHost {
             foreach (var it in incoming) {
                 if (!batchSeen.Add(it.key)) { skipped++; continue; }
                 if (existingLinkKeys.TryGetValue(it.key, out var prev)) {
-                    // 若新链接带 xsec_token 或更完整标题/封面，顺手更新已有待解析条目
                     string oldUrl = prev["url"]?.GetValue<string>() ?? "";
                     if (!oldUrl.Contains("xsec_token") && it.url.Contains("xsec_token")) prev["url"] = it.url;
                     if (string.IsNullOrWhiteSpace(prev["title"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.title)) prev["title"] = it.title;
                     if (string.IsNullOrWhiteSpace(prev["author"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.author)) prev["author"] = it.author;
                     if (string.IsNullOrWhiteSpace(prev["cover"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.cover)) prev["cover"] = it.cover;
+                    // 若用户此前已将收藏夹里的图片删除，则自动复活该链接为待解析，不再误判为已导入过
+                    string prevSt = prev["status"]?.GetValue<string>() ?? "";
+                    if (!existingVaultKeys.Contains(it.key) && prevSt is "done" or "skipped") {
+                        prev["status"] = "pending";
+                        prev["message"] = "待解析（原收藏已删，可重新导入）";
+                        prev["collection"] = string.IsNullOrEmpty(it.col) ? (prev["collection"]?.GetValue<string>() ?? "") : it.col;
+                        prev["updatedAt"] = now;
+                        added++;
+                        addedIds.Add(prev["id"]?.GetValue<string>() ?? "");
+                        continue;
+                    }
                     skipped++;
                     continue;
                 }
@@ -384,7 +395,8 @@ sealed partial class VaultHost {
                     FallbackTitle = o["title"]?.GetValue<string>() ?? "",
                     FallbackAuthor = o["author"]?.GetValue<string>() ?? "",
                     FallbackImages = fbImgs,
-                    MaxFrames = Math.Clamp(o["maxFrames"]?.GetValue<int>() ?? 6, 2, 16)
+                    MaxFrames = Math.Clamp(o["maxFrames"]?.GetValue<int>() ?? 6, 2, 16),
+                    Force = !allPending
                 });
             }
             SaveLinksUnsafe(links);
@@ -718,7 +730,7 @@ sealed partial class VaultHost {
         await gate.WaitAsync(ct);
         try {
             var vault = LoadVaultUnsafe();
-            if (CollectExistingKeysUnsafe(vault).Contains(task.Key)) {
+            if (!task.Force && CollectExistingKeysUnsafe(vault).Contains(task.Key)) {
                 lock (queueLock) totalSkipped++;
                 await UpdateLinkStatusAsync(task.LinkId, "skipped", "收藏夹中已存在", 0, null, null, CancellationToken.None);
                 AppendLog(new QueueLogEntry {
