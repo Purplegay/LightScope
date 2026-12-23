@@ -166,7 +166,45 @@ const reviewFit=(()=>{
    });
    return mask;
  }
- function preserves(next,base){return !(base.covered&~next.covered)&&!next.unsupportedWash&&portraitFit.preserves(next,base)&&colorReview.preserves(next,base)}
+ // 物理合理性约束：
+ // 1) 任意两盏主体灯不能重叠在同一位置（最小空间夹角 >= 28°，若原本已过近则只允许拉大间距）；
+ // 2) 主灯（#1）仰角保持 >= 14°，防止被压到贴地平射（如 4.6°）；
+ // 3) 若方案已有高饱和背景/轮廓彩灯且原主灯并非强彩灯，防止主灯被拉向背景同色相的高饱和 RGB 彩光。
+ function minSubjectSep(plan){
+   const subs=(plan||[]).filter(l=>lightTarget(l)==='主体');
+   let best=Infinity;
+   for(let i=0;i<subs.length;i++)for(let j=i+1;j<subs.length;j++){
+     const dAz=Math.abs(((subs[i].angle-subs[j].angle+540)%360)-180);
+     const dEl=Math.abs((subs[i].height||0)-(subs[j].height||0));
+     const sep=Math.hypot(dAz,dEl);
+     if(sep<best)best=sep;
+   }
+   return best;
+ }
+ function physicalRigOk(nextPlan,basePlan){
+   if(!Array.isArray(nextPlan)||!nextPlan.length)return true;
+   const key=nextPlan[0],baseKey=basePlan?.[0];
+   if(key.role==='主灯'){
+     const minKeyEl=baseKey&&baseKey.role==='主灯'?Math.min(14,baseKey.height||14):14;
+     if((key.height||0)<minKeyEl)return false;
+   }
+   const nextSep=minSubjectSep(nextPlan),baseSep=minSubjectSep(basePlan);
+   if(nextSep<28&&nextSep<baseSep-.5)return false;
+   const bgRims=nextPlan.slice(1).filter(l=>(l.role==='背景'||l.role==='轮廓')&&hexToLightMeta(l.hex).sat>=.38);
+   if(bgRims.length&&baseKey){
+     const baseMeta=hexToLightMeta(baseKey.hex),nextMeta=hexToLightMeta(key.hex);
+     if(baseMeta.sat<.34&&nextMeta.sat>.32){
+       const nearBgHue=bgRims.some(b=>{
+         const bh=hexToLightMeta(b.hex).hue;
+         const hd=Math.abs((nextMeta.hue-bh+540)%360-180);
+         return hd<42;
+       });
+       if(nearBgHue)return false;
+     }
+   }
+   return true;
+ }
+ function preserves(next,base){return !(base.covered&~next.covered)&&!next.unsupportedWash&&physicalRigOk(next.plan,base.plan)&&portraitFit.preserves(next,base)&&colorReview.preserves(next,base)}
  async function editLights(best,step,evaluate,hints,pause,locked,tint){
    function offer(plan){
      const trial=evaluate(plan);
@@ -333,7 +371,8 @@ const reviewFit=(()=>{
      best=await editLights(best,step,evaluate,hints,pause,locked,tint);
      for(let i=0;i<best.plan.length;i++){
        await pause();
-       for(const [k,d,a,b] of [['angle',12,-180,180],['height',8,0,75],['ev',.4,-5,2]])
+       const minEl=i===0&&best.plan[i].role==='主灯'?14:(best.plan[i].role==='背景'?0:6);
+       for(const [k,d,a,b] of [['angle',12,-180,180],['height',8,minEl,75],['ev',.4,-5,2]])
          axis(p=>p[i][k],(p,v)=>p[i][k]=v,d*step,a,b);
      }
    }else{

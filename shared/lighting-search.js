@@ -191,7 +191,9 @@ const lightingSearch=(()=>{
    const plan=base.slice(),lamp={...base[index]},rgb=hexToLightMeta(lamp.hex).rgb.slice();
    let color=false;
    for(const [key,change] of Object.entries(delta)){
-     const [lo,hi]=ranges[key],channel=channels.indexOf(key);
+     let [lo,hi]=ranges[key];
+     if(key==='height')lo=index===0&&lamp.role==='主灯'?14:(lamp.role==='背景'?0:6);
+     const channel=channels.indexOf(key);
      const center=channel>=0?rgb[channel]:key==='dist'?lightDistance(lamp,index):
        key==='aimY'?lightAim(lamp):key.startsWith('head')?headAngle(lamp,key):lamp[key];
      const value=+clamp(center+change*scale,lo,hi).toFixed(['dist','aimY','ev'].includes(key)?2:0);
