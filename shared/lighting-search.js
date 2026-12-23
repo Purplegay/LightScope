@@ -72,17 +72,25 @@ const lightingSearch=(()=>{
    }else{
      add('当前灯阵',initial);
      const soft={...key,modifier:'八角柔光箱',soft:'柔光',spread:modifierSpec('八角柔光箱').spread};
+     const highPara={...key,angle:side*clamp(Math.abs(key.angle)||45,32,62),height:42,
+       modifier:'深口抛物线',soft:'中柔光',spread:modifierSpec('深口抛物线').spread};
+     const highFresnel={...key,angle:side*clamp(Math.abs(key.angle)||45,32,62),height:40,
+       modifier:'菲涅尔聚光灯',soft:'中硬光',spread:modifierSpec('菲涅尔聚光灯').spread};
      if(locked){
        add('侧向柔光',[{...soft,angle:side*65,height:20},...initial.slice(1)]);
-       add('高位斜射',[{...key,angle:side*35,height:52},...initial.slice(1)]);
+       add('高位斜射',[highPara,...initial.slice(1)]);
+       add('高位硬聚光',[highFresnel,...initial.slice(1)]);
      }else{
+       const rest=initial.slice(1);
+       add('高位斜射',[highPara,...rest]);
+       add('高位硬聚光',[highFresnel,...rest]);
        add('单主灯',[key]);
-       add('斜侧柔光',[{...soft,angle:side*55,height:24}]);
+       add('斜侧柔光',[{...soft,angle:side*55,height:24},...rest]);
        const fill={...soft,role:'辅灯',layer:'主体',angle:-side*42,height:16,ev:clamp(key.ev-1.7,-5,2),
          dist:1.85,aimY:1.15,headYaw:0,headPitch:0,note:'对侧补光对照'};
-       add('主灯＋辅灯',[key,fill]);
+       add('主灯＋辅灯',[key,fill,...rest.filter(l=>l.role==='背景')]);
        add('主灯＋轮廓',[key,{...fill,role:'轮廓',angle:-side*108,height:32,
-         modifier:'条形柔光箱',spread:modifierSpec('条形柔光箱').spread,note:'侧后方轮廓对照'}]);
+         modifier:'条形柔光箱',spread:modifierSpec('条形柔光箱').spread,note:'侧后方轮廓对照'},...rest.filter(l=>l.role==='背景')]);
      }
    }
    return seeds;
@@ -110,7 +118,8 @@ const lightingSearch=(()=>{
      for(let i=0;i<seed.plan.length;i++){
        if(scale<1&&i>=3)break;
        await pause();
-       const axes=[['ev',.7,-5,2],['angle',18,-180,180],['height',14,0,75]];
+       const minEl=i===0&&seed.plan[i].role==='主灯'?14:(seed.plan[i].role==='背景'?0:6);
+       const axes=[['ev',.7,-5,2],['angle',18,-180,180],['height',14,minEl,75]];
        if(i<2)axes.push(['headPitch',8,-65,65],['headYaw',10,-90,90],['dist',.35,.85,3.2]);
        for(const [k,d,lo,hi] of axes){
          const lamp=best.plan[i];

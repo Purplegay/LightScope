@@ -231,9 +231,10 @@ function decomposeLights(coeffs,rimHints=[],maxLights=0){
  const lzRaw=l1[0][2]+l1[1][2]+l1[2][2];
  const l1Norm=Math.hypot(lx,ly,Math.max(0,lzRaw))||1e-5;
  const lz=Math.max(lzRaw,l1Norm*.55);
- // 连续物理主灯方位（-68°..+68°）与合理棚拍仰角（16°..52°），不再卡死在网格边界角
+ // 连续物理主灯方位（-68°..+68°）与合理棚拍仰角（20°..52°）：下方浅色花丛/裙摆/反光地面导致 ly<0 时做阻尼，避免被压成贴地平光
  const keyAz=clamp(round(Math.atan2(lx,lz)*180/Math.PI),-68,68);
- const keyEl=clamp(round(28+28*(ly/l1Norm)),16,52);
+ const lyRatio=ly/l1Norm;
+ const keyEl=clamp(round(28+(lyRatio<0?14:28)*lyRatio),20,52);
  const dirs=[];
  for(let az=-72;az<=72;az+=6){
    const a=az*Math.PI/180;
