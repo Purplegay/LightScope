@@ -186,53 +186,56 @@ const gridSplitter=(()=>{
    if(!img||img.width<80||img.height<80)return null;
    const {width:w,height:h,data:d}=img;
    const stepY=Math.max(1,Math.floor(h/220)),stepX=Math.max(1,Math.floor(w/220));
+   // Sample middle band [14%, 88%] to ignore corner watermarks (e.g. bilibili top-right logo)
+   const yA=Math.floor(h*.14),yB=Math.ceil(h*.88);
+   const xA=Math.floor(w*.14),xB=Math.ceil(w*.88);
    const sampleCol=(x)=>{
      const rs=[],gs=[],bs=[];
-     for(let y=0;y<h;y+=stepY){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
+     for(let y=yA;y<yB;y+=stepY){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
      rs.sort((a,b)=>a-b);gs.sort((a,b)=>a-b);bs.sort((a,b)=>a-b);
      const m=rs.length>>1;return [rs[m],gs[m],bs[m]];
    };
    const sampleRow=(y)=>{
      const rs=[],gs=[],bs=[];
-     for(let x=0;x<w;x+=stepX){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
+     for(let x=xA;x<xB;x+=stepX){const j=(y*w+x)*4;rs.push(d[j]);gs.push(d[j+1]);bs.push(d[j+2])}
      rs.sort((a,b)=>a-b);gs.sort((a,b)=>a-b);bs.sort((a,b)=>a-b);
      const m=rs.length>>1;return [rs[m],gs[m],bs[m]];
    };
    const colMatch=(x,ref)=>{
      let hit=0,n=0;
-     for(let y=0;y<h;y+=stepY){
+     for(let y=yA;y<yB;y+=stepY){
        const j=(y*w+x)*4;
-       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=24)hit++;
+       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=30)hit++;
        n++;
      }
      return hit/n;
    };
    const rowMatch=(y,ref)=>{
      let hit=0,n=0;
-     for(let x=0;x<w;x+=stepX){
+     for(let x=xA;x<xB;x+=stepX){
        const j=(y*w+x)*4;
-       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=24)hit++;
+       if(Math.abs(d[j]-ref[0])+Math.abs(d[j+1]-ref[1])+Math.abs(d[j+2]-ref[2])<=30)hit++;
        n++;
      }
      return hit/n;
    };
    const maxX=Math.floor(w*.44),maxY=Math.floor(h*.44);
-   // Tolerance 0.86 allows faint watermarks (e.g. bilibili logo) inside solid white/black bars
    const scan=(limit,ref,matchFn,dir)=>{
-     // Borders are near-neutral (white/black/gray mattes) or tightly uniform at the outer edge
      if(Math.max(...ref)-Math.min(...ref)>28)return 0;
-     if(matchFn(dir>0?0:limit.end,ref)<.95)return 0;
+     if(matchFn(dir>0?0:limit.end,ref)<.94)return 0;
      let run=0;
      for(let k=0;k<limit.max;k++){
        const idx=dir>0?k:limit.end-k;
-       if(matchFn(idx,ref)>=.86)run=k+1;
+       if(matchFn(idx,ref)>=.90)run=k+1;
        else break;
      }
-     // Require a crisp boundary jump at the cut line (distinguishes mattes from gradual vignetting)
      if(run>0&&run<limit.max){
        const inside=dir>0?run:limit.end-run;
-       const inside2=dir>0?Math.min(limit.end,run+2):Math.max(0,limit.end-run-2);
-       if(matchFn(inside,ref)>.75&&matchFn(inside2,ref)>.65)return 0;
+       const inside2=dir>0?Math.min(limit.end,run+3):Math.max(0,limit.end-run-3);
+       // Reject gradual vignetting: content just inside must drop off from border color
+       if(matchFn(inside,ref)>.82&&matchFn(inside2,ref)>.72)return 0;
+       // Trim 2px extra compression bleed / anti-aliased fringe at matte boundary
+       run=Math.min(limit.max,run+2);
      }
      return run;
    };
@@ -241,7 +244,6 @@ const gridSplitter=(()=>{
    let top=scan({max:maxY,end:h-1},sampleRow(1),rowMatch,1);
    let bottom=scan({max:maxY,end:h-1},sampleRow(h-2),rowMatch,-1);
 
-   // Require meaningful border (at least 2% on one side and >= 5% total area removed)
    if(left<w*.018)left=0;if(right<w*.018)right=0;
    if(top<h*.018)top=0;if(bottom<h*.018)bottom=0;
    const nw=w-left-right,nh=h-top-bottom;
