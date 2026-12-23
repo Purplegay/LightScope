@@ -41,19 +41,21 @@
     return cover ? 'cover:' + cover.split('?')[0] : '';
   }
 
+  function isRealNoteUrl(u) {
+    return /xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}|xhslink\.com\//i.test(String(u || ''));
+  }
+
   function recordNote(item) {
-    const url = (item?.url || item?.cover || '').trim();
+    const url = (item?.url || '').trim();
     const cover = (item?.cover || '').trim();
-    if (!url) return false;
+    // 严格只收录真正的笔记跳转网址，绝不把封面 .jpg / xhscdn.com 缩略图当成笔记链接
+    if (!isRealNoteUrl(url)) return false;
     const k = noteKey(url, cover);
     if (!k) return false;
     const prev = discovered.get(k);
     const hasToken = u => String(u || '').includes('xsec_token');
-    const isNoteUrl = u => /xiaohongshu\.com\/(explore|discovery\/item)\/[a-f0-9]{24}/i.test(String(u || ''));
     let betterUrl = prev?.url || url;
-    if (!prev) betterUrl = url;
-    else if (!hasToken(prev.url) && hasToken(url)) betterUrl = url;
-    else if (!isNoteUrl(prev.url) && isNoteUrl(url)) betterUrl = url;
+    if (!prev || (!hasToken(prev.url) && hasToken(url))) betterUrl = url;
 
     const merged = {
       url: betterUrl,
@@ -114,7 +116,7 @@
       if (recordNote({ url: full, title, author: '', cover: img?.src || '' })) added++;
     });
 
-    // 扫描右侧聊天区的笔记卡片 DOM（大图 + 标题 + 作者），作为无 <a> 标签时的兜底
+    // 用右侧聊天区卡片 DOM 补全已发现笔记的标题/作者，绝不把封面 jpg 直链当笔记网址入列
     document.querySelectorAll('img[src*="xhscdn.com"]').forEach(img => {
       if (!img.src || /avatar|picasso-static\/fe-platform/i.test(img.src)) return;
       const rect = img.getBoundingClientRect();
@@ -137,7 +139,6 @@
           return;
         }
       }
-      if (recordNote({ url: img.src, title, author, cover: img.src })) added++;
     });
 
     return added;

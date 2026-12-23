@@ -1,15 +1,36 @@
-// MAIN world 旁路监听：只读小红书网页版已拉取的群聊消息 JSON、WebSocket 与 Vue3 组件树，不发起额外请求，零风控。
+// MAIN world 旁路监听：从小红书群聊 JSON / WebSocket / Vue3 组件树 / window.open 提取真实笔记跳转链接（含 xsec_token），绝不把封面 jpg 当网址。
 (() => {
   if (window.__lsXhsHooked) return;
   window.__lsXhsHooked = true;
+
+  function isChatContext() {
+    if (/\/(notification|message|chat|im)\b/i.test(location.pathname)) return true;
+    return !!document.querySelector('textarea[placeholder*="发消息"], [contenteditable][placeholder*="发消息"], input[placeholder*="发消息"]');
+  }
+
+  function isIgnoredApiUrl(url) {
+    return /\/(homefeed|user_posted|user\/collect|user\/like|feed\/recommend|search\/notes|activity)/i.test(String(url || ''));
+  }
 
   function emitNotes(notes) {
     if (!notes.length) return;
     window.postMessage({ source: 'lightscope-xhs-hook', notes }, '*');
   }
 
-  function isHex24(v) {
-    return typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+  const isHex24 = v => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+
+  function extractNoteUrlFromString(str) {
+    if (typeof str !== 'string' || str.length < 16) return null;
+    // 1. 完整网页链接
+    const web = str.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>\\]*|xhslink\.com\/[^\s"'<>\\]+)/i);
+    if (web) return web[0].replace(/\\u0026/gi, '&').replace(/\\u002F/gi, '/');
+    // 2. 小红书 App/IM 卡片内部协议 xhsdiscover://item/<24hex>?xsec_token=...
+    const disc = str.match(/xhsdiscover:\/\/(?:item|note)\/([a-f0-9]{24})([^\s"'<>\\]*)/i);
+    if (disc) {
+      const qs = (disc[2] || '').replace(/\\u0026/gi, '&');
+      return `https://www.xiaohongshu.com/explore/${disc[1]}${qs}`;
+    }
+    return null;
   }
 
   function pickCover(obj) {
@@ -20,68 +41,69 @@
       obj.cover_url, obj.coverUrl, obj.img, obj.image, obj.pic, obj.thumb
     ];
     for (const u of candidates) {
-      if (typeof u === 'string' && /^https?:\/\/.+xhscdn\.com/i.test(u) && !/avatar|picasso-static\/fe-platform/i.test(u)) {
-        return u;
-      }
+      if (typeof u === 'string' && /^https?:\/\/.+xhscdn\.com/i.test(u) && !/avatar|picasso-static\/fe-platform/i.test(u)) return u;
     }
     return '';
   }
 
   function scanObject(obj, out, depth = 0, seen = new WeakSet()) {
-    if (!obj || typeof obj !== 'object' || depth > 9) return;
+    if (!obj || typeof obj !== 'object' || depth > 10) return;
     if (seen.has(obj)) return;
     seen.add(obj);
 
     if (Array.isArray(obj)) {
-      for (let i = 0; i < obj.length && i < 120; i++) scanObject(obj[i], out, depth + 1, seen);
+      for (let i = 0; i < obj.length && i < 150; i++) scanObject(obj[i], out, depth + 1, seen);
       return;
     }
 
-    // 严格区分真正的笔记对象，绝不把群 ID / 用户 ID 的通用 obj.id 当作 note_id
-    const explicitId = obj.note_id || obj.noteId;
+    // 检查是否直接包含跳转链接字段（jump_url / link / note_url / url / schema）
+    let directUrl = '';
+    for (const lk of ['jump_url', 'jumpUrl', 'note_url', 'noteUrl', 'link', 'schema', 'url', 'href']) {
+      let lv;
+      try { lv = obj[lk]; } catch { continue; }
+      const hit = extractNoteUrlFromString(lv);
+      if (hit) { directUrl = hit; break; }
+    }
+
+    const explicitId = obj.note_id || obj.noteId || obj.item_id || obj.itemId;
     const token = obj.xsec_token || obj.xsecToken || '';
     const hasNoteShape = !!(
-      explicitId ||
-      token ||
+      explicitId || token || directUrl ||
       obj.note_card || obj.noteCard ||
       obj.image_list || obj.imageList ||
       obj.display_title || obj.note_title ||
       (obj.cover && (obj.title || obj.desc || obj.type === 'normal' || obj.type === 'video'))
     );
-    const id = isHex24(explicitId) ? explicitId : (hasNoteShape && isHex24(obj.id) ? obj.id : '');
+    const id = isHex24(explicitId) ? explicitId
+      : (hasNoteShape && isHex24(obj.target_id || obj.targetId) ? (obj.target_id || obj.targetId)
+        : (hasNoteShape && isHex24(obj.id) ? obj.id : ''));
 
-    if (id) {
-      const title = obj.title || obj.display_title || obj.note_title || obj.desc || '';
-      const author = obj.user?.nickname || obj.author?.nickname || obj.user_info?.nickname || obj.nickname || obj.author_name || '';
-      const cover = pickCover(obj);
+    const title = String(obj.title || obj.display_title || obj.note_title || obj.desc || '').slice(0, 80);
+    const author = String(obj.user?.nickname || obj.author?.nickname || obj.user_info?.nickname || obj.nickname || obj.author_name || '').slice(0, 40);
+    const cover = pickCover(obj);
+
+    if (directUrl) {
+      out.push({ id: id ? id.toLowerCase() : directUrl, url: directUrl, title, author, cover });
+    } else if (id && (token || cover || title)) {
       const url = token
         ? `https://www.xiaohongshu.com/explore/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_chat`
         : `https://www.xiaohongshu.com/explore/${id}`;
-      // 必须有 xsec_token 或真实封面图，杜绝无 token 裸 ID 触发小红书「你访问的页面不见了」
-      if (token || cover) {
-        out.push({
-          id: id.toLowerCase(),
-          url,
-          title: String(title || '').slice(0, 80),
-          author: String(author || '').slice(0, 40),
-          cover
-        });
-      }
+      out.push({ id: id.toLowerCase(), url, title, author, cover });
     }
 
     let keys;
     try { keys = Object.keys(obj); } catch { return; }
-    for (let i = 0; i < keys.length && i < 80; i++) {
+    for (let i = 0; i < keys.length && i < 90; i++) {
       const key = keys[i];
-      if (key.startsWith('_') || key === 'parent' || key === 'root' || key === 'vnode' || key === 'el' || key === 'subTree') continue;
+      if (key.startsWith('_') || key === 'parent' || key === 'root' || key === 'vnode' || key === 'el' || key === 'subTree' || key === 'appContext') continue;
       let val;
       try { val = obj[key]; } catch { continue; }
-      if (typeof val === 'string' && val.length > 18 && val.length < 60000) {
-        if ((val[0] === '{' || val[0] === '[') && (val.includes('note_id') || val.includes('noteId') || val.includes('xsec_token') || val.includes('xhscdn'))) {
+      if (typeof val === 'string' && val.length > 16 && val.length < 80000) {
+        if ((val[0] === '{' || val[0] === '[') && (val.includes('note') || val.includes('item') || val.includes('xsec') || val.includes('xhsdiscover') || val.includes('explore'))) {
           try { scanObject(JSON.parse(val), out, depth + 1, seen); } catch {}
-        } else if (val.includes('xiaohongshu.com/explore/') || val.includes('xiaohongshu.com/discovery/item/') || val.includes('xhslink.com/')) {
-          const m = val.match(/https?:\/\/(?:www\.)?(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>]*|xhslink\.com\/[^\s"'<>]+)/gi);
-          if (m) for (const u of m) out.push({ id: u, url: u, title: '', author: '', cover: '' });
+        } else {
+          const u = extractNoteUrlFromString(val);
+          if (u) out.push({ id: u, url: u, title: '', author: '', cover: '' });
         }
       } else if (val && typeof val === 'object') {
         scanObject(val, out, depth + 1, seen);
@@ -89,20 +111,9 @@
     }
   }
 
-  function isChatContext() {
-    if (/\/(notification|message|chat|im)\b/i.test(location.pathname)) return true;
-    return !!document.querySelector('textarea[placeholder*="发消息"], [contenteditable][placeholder*="发消息"], input[placeholder*="发消息"]');
-  }
-
-  function isIgnoredApiUrl(url) {
-    const u = String(url || '');
-    // 排除首页推荐流、个人主页、点赞收藏、活动页等非群聊接口
-    return /\/(homefeed|user_posted|user\/collect|user\/like|feed\/recommend|search\/notes|activity)/i.test(u);
-  }
-
   function inspectText(text, apiUrl = '') {
     if (!isChatContext() || isIgnoredApiUrl(apiUrl)) return;
-    if (!text || text.length < 24 || (!text.includes('note_id') && !text.includes('noteId') && !text.includes('xsec_token') && !text.includes('explore/'))) return;
+    if (!text || text.length < 24 || (!text.includes('note') && !text.includes('item') && !text.includes('xsec') && !text.includes('xhsdiscover') && !text.includes('explore/'))) return;
     try {
       const data = JSON.parse(text);
       const found = [];
@@ -111,31 +122,36 @@
     } catch {}
   }
 
-  // 扫描右侧聊天窗口已渲染的 Vue 3 组件实例，直接提取群聊卡片的 note_id / xsec_token / cover
+  // 深度扫描右侧聊天窗口已渲染的 Vue 3 组件实例（向上追踪 14 层，覆盖 props / setupState / data / ctx / __vnode）
   function scanVueCards() {
     if (!isChatContext()) return;
     const found = [];
-    const visitedComp = new WeakSet();
+    const visited = new WeakSet();
     const minX = window.innerWidth * 0.25;
     const imgs = document.querySelectorAll('img[src*="xhscdn.com"]');
     for (const img of imgs) {
       const rect = img.getBoundingClientRect();
       if (rect.left < minX || rect.width < 90 || rect.height < 90) continue;
       let el = img;
-      for (let up = 0; up < 8 && el; up++, el = el.parentElement) {
+      for (let up = 0; up < 14 && el; up++, el = el.parentElement) {
         const comp = el.__vueParentComponent;
-        if (comp && !visitedComp.has(comp)) {
-          visitedComp.add(comp);
+        if (comp && !visited.has(comp)) {
+          visited.add(comp);
           const before = found.length;
-          if (comp.props) scanObject(comp.props, found, 0);
-          if (comp.setupState) scanObject(comp.setupState, found, 0);
-          if (comp.data) scanObject(comp.data, found, 0);
-          // 补齐封面图
+          try { if (comp.props) scanObject(comp.props, found, 0); } catch {}
+          try { if (comp.setupState) scanObject(comp.setupState, found, 0); } catch {}
+          try { if (comp.data) scanObject(comp.data, found, 0); } catch {}
+          try { if (comp.ctx) scanObject(comp.ctx, found, 0); } catch {}
           if (found.length > before) {
             for (let k = before; k < found.length; k++) {
               if (!found[k].cover && img.src && !/avatar/i.test(img.src)) found[k].cover = img.src;
             }
           }
+        }
+        const vn = el.__vnode;
+        if (vn?.props && !visited.has(vn.props)) {
+          visited.add(vn.props);
+          try { scanObject(vn.props, found, 0); } catch {}
         }
       }
     }
@@ -143,12 +159,22 @@
   }
 
   window.addEventListener('message', e => {
-    if (e.source === window && e.data?.source === 'lightscope-xhs-scan') {
-      scanVueCards();
-    }
+    if (e.source === window && e.data?.source === 'lightscope-xhs-scan') scanVueCards();
   });
 
-  // 1. Fetch 旁路
+  // 1. 监听 window.open（用户在群聊中点开任意笔记卡片时，立刻捕获带完整 xsec_token 的真实跳转网址）
+  const origOpen = window.open;
+  if (typeof origOpen === 'function') {
+    window.open = function (url, ...rest) {
+      try {
+        const u = extractNoteUrlFromString(String(url || ''));
+        if (u) emitNotes([{ id: u, url: u, title: '', author: '', cover: '' }]);
+      } catch {}
+      return origOpen.call(this, url, ...rest);
+    };
+  }
+
+  // 2. Fetch 旁路
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (...args) {
@@ -162,11 +188,11 @@
     };
   }
 
-  // 2. XHR 旁路
-  const origOpen = XMLHttpRequest.prototype.open;
+  // 3. XHR 旁路
+  const origOpenXhr = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url, ...rest) {
     this.__lsUrl = url;
-    return origOpen.call(this, method, url, ...rest);
+    return origOpenXhr.call(this, method, url, ...rest);
   };
   const origSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function (...args) {
@@ -176,15 +202,13 @@
     return origSend.apply(this, args);
   };
 
-  // 3. WebSocket 只读旁路（捕获群聊实时推送的新消息）
+  // 4. WebSocket 只读旁路
   const OrigWS = window.WebSocket;
   if (typeof OrigWS === 'function') {
     window.WebSocket = function (...args) {
       const ws = new OrigWS(...args);
       ws.addEventListener('message', ev => {
-        try {
-          if (typeof ev.data === 'string') inspectText(ev.data);
-        } catch {}
+        try { if (typeof ev.data === 'string') inspectText(ev.data, 'ws'); } catch {}
       });
       return ws;
     };
