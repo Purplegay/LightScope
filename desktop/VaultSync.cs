@@ -48,6 +48,7 @@ sealed partial class VaultHost {
     readonly SemaphoreSlim queueSignal = new(0);
     readonly object queueLock = new();
     readonly HashSet<string> pendingKeys = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> cancelledLinkIds = new(StringComparer.OrdinalIgnoreCase);
     readonly List<CollectTask> failedTasks = new();
     readonly List<QueueLogEntry> recentLogs = new();
     CollectTask? activeTask;
@@ -419,6 +420,8 @@ sealed partial class VaultHost {
         if (!string.IsNullOrEmpty(singleId)) idSet.Add(singleId);
 
         JsonArray next;
+        var removedLinkIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var removedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         await gate.WaitAsync(ct);
         try {
             var links = LoadLinksUnsafe();
@@ -427,19 +430,53 @@ sealed partial class VaultHost {
                 var o = n?.AsObject();
                 if (o == null) continue;
                 string lid = o["id"]?.GetValue<string>() ?? "";
+                string key = o["key"]?.GetValue<string>() ?? "";
                 string st = o["status"]?.GetValue<string>() ?? "";
-                if (clearAll) continue;
-                if (clearDone && st is "done" or "skipped") continue;
-                if (clearFailed && st == "failed") continue;
-                if (idSet.Contains(lid)) continue;
+                bool drop = clearAll
+                    || (clearDone && st is "done" or "skipped")
+                    || (clearFailed && st == "failed")
+                    || idSet.Contains(lid);
+                if (drop) {
+                    if (!string.IsNullOrEmpty(lid)) removedLinkIds.Add(lid);
+                    if (!string.IsNullOrEmpty(key)) removedKeys.Add(key);
+                    continue;
+                }
                 next.Add(o.DeepClone());
             }
             SaveLinksUnsafe(next);
         } finally { gate.Release(); }
 
+        // 同步清理内存排队队列，防止已删除的链接继续在后台被解析下载
+        lock (queueLock) {
+            if (clearAll) {
+                while (collectQueue.TryDequeue(out var dropped)) {
+                    pendingKeys.Remove(dropped.Key);
+                    if (!string.IsNullOrEmpty(dropped.LinkId)) cancelledLinkIds.Add(dropped.LinkId);
+                }
+                if (activeTask != null && !string.IsNullOrEmpty(activeTask.LinkId))
+                    cancelledLinkIds.Add(activeTask.LinkId);
+                failedTasks.Clear();
+                cooldownSecondsLeft = 0;
+            } else if (removedLinkIds.Count > 0 || removedKeys.Count > 0) {
+                var kept = new List<CollectTask>();
+                while (collectQueue.TryDequeue(out var t)) {
+                    if (removedLinkIds.Contains(t.LinkId) || removedKeys.Contains(t.Key)) {
+                        pendingKeys.Remove(t.Key);
+                        if (!string.IsNullOrEmpty(t.LinkId)) cancelledLinkIds.Add(t.LinkId);
+                    } else kept.Add(t);
+                }
+                foreach (var t in kept) collectQueue.Enqueue(t);
+                if (activeTask != null && (removedLinkIds.Contains(activeTask.LinkId) || removedKeys.Contains(activeTask.Key))) {
+                    if (!string.IsNullOrEmpty(activeTask.LinkId)) cancelledLinkIds.Add(activeTask.LinkId);
+                }
+                failedTasks.RemoveAll(t => removedLinkIds.Contains(t.LinkId) || removedKeys.Contains(t.Key));
+            }
+        }
+
         return (200, Encoding.UTF8.GetBytes(new JsonObject {
             ["ok"] = true,
-            ["links"] = next
+            ["links"] = next,
+            ["queue"] = BuildQueueSnapshot()
         }.ToJsonString()));
     }
 
@@ -625,6 +662,12 @@ sealed partial class VaultHost {
             }
             if (ct.IsCancellationRequested) break;
             if (!collectQueue.TryDequeue(out var task)) continue;
+            bool isCancelled;
+            lock (queueLock) isCancelled = !string.IsNullOrEmpty(task.LinkId) && cancelledLinkIds.Remove(task.LinkId);
+            if (isCancelled) {
+                lock (queueLock) pendingKeys.Remove(task.Key);
+                continue;
+            }
             lock (queueLock) activeTask = task;
             await UpdateLinkStatusAsync(task.LinkId, "parsing", "正在解析并下载图片…", 0, null, null, ct);
             try {
@@ -760,6 +803,18 @@ sealed partial class VaultHost {
             throw new InvalidOperationException(string.IsNullOrEmpty(cookie)
                 ? $"未提取到图片，请先配置 {PlatformLabel(platform)} Cookie"
                 : "未提取到图片（可能触发风控或需刷新 Cookie）");
+        }
+
+        bool droppedWhileParsing;
+        lock (queueLock) droppedWhileParsing = !string.IsNullOrEmpty(task.LinkId) && cancelledLinkIds.Remove(task.LinkId);
+        if (droppedWhileParsing) {
+            foreach (var it in savedItems) {
+                if (it["file"]?.GetValue<string>() is string fn) {
+                    string? full = ResolveMediaFile(fn);
+                    if (full != null) try { File.Delete(full); } catch { }
+                }
+            }
+            return;
         }
 
         await gate.WaitAsync(ct);
