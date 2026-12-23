@@ -1,0 +1,663 @@
+/* LightScope · 灵感收藏夹（Inspiration Vault）
+ * 结合摄影光比分析、调色整合、作者聚合与同组叠卡（参考 QQMediaCleaner 归类体验）
+ * 支持小红书 / B站 / 抖音链接解析、浏览器 Cookie 登录态与视频关键帧提取。
+ */
+const inspirationVault = (() => {
+  const LIGHT_CATS = [
+    '戏剧硬光 · 高光比',
+    '伦勃朗 · 侧逆轮廓',
+    '柔和漫射 · 中低光比',
+    '高调明亮 · 白棚',
+    '低调暗调 · 情绪',
+    '彩光霓虹 · 洗墙'
+  ];
+  const COLOR_CATS = [
+    '暖金电影感',
+    '冷青赛博',
+    '青橙冷暖分离',
+    '莫兰迪 · 柔和胶片',
+    '高饱和浓郁',
+    '黑白 · 极简低彩'
+  ];
+  const PLAT_LABELS = { xhs: '小红书', bilibili: 'B站', douyin: '抖音', local: '本地', web: '网页' };
+
+  let state = {
+    loaded: false,
+    items: [],
+    groups: [],
+    collections: [],
+    cookies: {},
+    ffmpeg: false,
+    viewMode: 'groups', // 'groups' | 'all' | 'starred'
+    expandedGroup: null,
+    filterType: 'all', // 'all' | 'light' | 'color' | 'author' | 'collection'
+    filterValue: '',
+    search: '',
+    busy: false,
+    showCookies: false,
+    statusText: ''
+  };
+  let dialogEl = null;
+
+  function apiBase() {
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
+    return location.pathname.replace(/\/$/, '') + '/api/vault/';
+  }
+  function available() { return !!apiBase(); }
+  function mediaUrl(file) { return apiBase() ? apiBase() + 'media/' + encodeURIComponent(file) : ''; }
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  // ==================== 摄影光比与调色自动归类引擎 ====================
+  function classifyImageData(imgData) {
+    const w = imgData.width, h = imgData.height, d = imgData.data;
+    const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 14000)));
+    const lums = [];
+    let sumL = 0, darkCnt = 0, hiCnt = 0, satSum = 0, vividCnt = 0, n = 0;
+    let hiR = 0, hiG = 0, hiB = 0, hiN = 0;
+    let shR = 0, shG = 0, shB = 0, shN = 0;
+    let leftL = 0, rightL = 0, sideN = 0;
+    let neonPx = 0;
+    const hueBins = new Float32Array(12);
+    const binRgb = Array.from({ length: 12 }, () => [0, 0, 0, 0]);
+
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const i = (y * w + x) * 4;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        lums.push(l);
+        sumL += l;
+        if (l < 52) { darkCnt++; shR += r; shG += g; shB += b; shN++; }
+        if (l > 196) { hiCnt++; hiR += r; hiG += g; hiB += b; hiN++; }
+        if (x < w * 0.35) { leftL += l; sideN++; }
+        else if (x > w * 0.65) { rightL += l; }
+
+        const mx = Math.max(r, g, b), mn = Math.min(r, g, b), delta = mx - mn;
+        const sat = mx > 0 ? delta / mx : 0;
+        satSum += sat;
+        if (sat > 0.45 && mx > 65) vividCnt++;
+        if (sat > 0.62 && mx > 110 && (b > r * 1.15 || (r > 150 && b > 120 && g < 110))) neonPx++;
+
+        if (sat > 0.16 && mx > 35) {
+          let hue = 0;
+          if (delta > 0) {
+            if (mx === r) hue = ((g - b) / delta + (g < b ? 6 : 0)) * 60;
+            else if (mx === g) hue = ((b - r) / delta + 2) * 60;
+            else hue = ((r - g) / delta + 4) * 60;
+          }
+          const bi = Math.floor(hue / 30) % 12;
+          hueBins[bi] += sat;
+          binRgb[bi][0] += r; binRgb[bi][1] += g; binRgb[bi][2] += b; binRgb[bi][3]++;
+        }
+        n++;
+      }
+    }
+    lums.sort((a, b) => a - b);
+    const p10 = lums[Math.floor(lums.length * 0.10)] || 1;
+    const p50 = lums[Math.floor(lums.length * 0.50)] || 128;
+    const p90 = lums[Math.floor(lums.length * 0.90)] || 240;
+    const avgL = sumL / Math.max(1, n);
+    const shadowPct = darkCnt / Math.max(1, n);
+    const hiPct = hiCnt / Math.max(1, n);
+    const satMean = satSum / Math.max(1, n);
+    const vividPct = vividCnt / Math.max(1, n);
+    const neonPct = neonPx / Math.max(1, n);
+    const ratioVal = +(Math.min(16, Math.max(1.1, (p90 + 10) / (p10 + 10)))).toFixed(1);
+    const lrDiff = Math.abs(leftL - rightL) / Math.max(1, sideN);
+
+    // 1. 光比分析归类
+    let lightCat = '柔和漫射 · 中低光比';
+    if (neonPct > 0.085) lightCat = '彩光霓虹 · 洗墙';
+    else if (avgL > 165 && shadowPct < 0.10) lightCat = '高调明亮 · 白棚';
+    else if (avgL < 86 && shadowPct > 0.44) lightCat = '低调暗调 · 情绪';
+    else if (ratioVal >= 5.2 && (p90 - p10) > 155) lightCat = '戏剧硬光 · 高光比';
+    else if (lrDiff > 24 && ratioVal >= 2.8) lightCat = '伦勃朗 · 侧逆轮廓';
+
+    // 2. 调色整合归类
+    const hiWarm = hiN ? ((hiR - hiB) / hiN) : 0;
+    const shWarm = shN ? ((shR - shB) / shN) : 0;
+    const overallWarm = (hiWarm + shWarm) * 0.5;
+    let colorCat = '莫兰迪 · 柔和胶片';
+    if (satMean < 0.11 && vividPct < 0.03) colorCat = '黑白 · 极简低彩';
+    else if (hiWarm > 10 && shWarm < -6) colorCat = '青橙冷暖分离';
+    else if (overallWarm < -10 || (hiWarm < -8 && shWarm < -8)) colorCat = '冷青赛博';
+    else if (satMean > 0.36 && vividPct > 0.30) colorCat = '高饱和浓郁';
+    else if (overallWarm > 12 || hiWarm > 14) colorCat = '暖金电影感';
+
+    // 3. 提取 4 个代表主色 HEX
+    const palette = binRgb
+      .map((c, idx) => ({ w: hueBins[idx], c }))
+      .filter(x => x.c[3] > 0)
+      .sort((a, b) => b.w - a.w)
+      .slice(0, 4)
+      .map(({ c }) => '#' + [0, 1, 2].map(k => Math.round(c[k] / c[3]).toString(16).padStart(2, '0')).join(''));
+    while (palette.length < 4) {
+      const g = Math.round(clamp(p10 + (p90 - p10) * (palette.length / 3), 20, 235));
+      palette.push('#' + g.toString(16).padStart(2, '0').repeat(3));
+    }
+
+    return {
+      lightCat,
+      colorCat,
+      ratio: ratioVal + ':1',
+      ratioNum: ratioVal,
+      avgLuma: Math.round(avgL),
+      shadowPct: Math.round(shadowPct * 100),
+      hiPct: Math.round(hiPct * 100),
+      satPct: Math.round(satMean * 100),
+      palette
+    };
+  }
+
+  async function analyzeUrl(url) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = url;
+    await img.decode();
+    const s = Math.min(1, 360 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * s));
+    c.height = Math.max(1, Math.round(img.naturalHeight * s));
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const data = ctx.getImageData(0, 0, c.width, c.height);
+    c.width = 1;
+    return classifyImageData(data);
+  }
+
+  async function ensureAnalyzed(items) {
+    const base = apiBase();
+    if (!base) return;
+    let updated = false;
+    for (const it of items) {
+      if (it.analysis && it.analysis.lightCat && it.analysis.colorCat) continue;
+      try {
+        const a = await analyzeUrl(mediaUrl(it.file));
+        it.analysis = a;
+        updated = true;
+        fetch(base + 'update-analysis', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: it.id, analysis: a })
+        }).catch(() => {});
+      } catch {}
+    }
+    if (updated && dialogEl?.open) render();
+  }
+
+  // ==================== 数据同步与操作 ====================
+  async function loadList() {
+    const base = apiBase();
+    if (!base) return;
+    const r = await fetch(base + 'list', { cache: 'no-store' });
+    if (!r.ok) throw Error('加载灵感收藏夹失败');
+    const data = await r.json();
+    state.items = data.items || [];
+    state.groups = data.groups || [];
+    state.collections = data.collections || [];
+    state.cookies = data.cookies || {};
+    state.ffmpeg = !!data.ffmpeg;
+    state.loaded = true;
+    updateHeaderBadge();
+    if (dialogEl?.open) render();
+    // 后台补全未分析项的光比/调色分类
+    ensureAnalyzed(state.items);
+  }
+
+  function updateHeaderBadge() {
+    const badge = document.getElementById('vaultCount');
+    if (badge) {
+      badge.textContent = state.items.length ? String(state.items.length) : '';
+      badge.hidden = !state.items.length;
+    }
+  }
+
+  async function ingestUrl() {
+    const inp = dialogEl.querySelector('#vaultUrlInput');
+    const colSel = dialogEl.querySelector('#vaultColSelect');
+    const url = (inp?.value || '').trim();
+    if (!url) { toast('请先粘贴小红书 / B站 / 抖音链接或分享口令'); return; }
+    state.busy = true;
+    state.statusText = '正在解析链接并提取高清图 / 视频关键帧…';
+    render();
+    try {
+      const r = await fetch(apiBase() + 'ingest-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, collection: colSel?.value || '', maxFrames: 6 })
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '解析失败');
+      if (inp) inp.value = '';
+      state.statusText = `已收录「${res.title}」(${res.added} 张)` + (res.warning ? ` · ${res.warning}` : '');
+      await loadList();
+      toast(`已收藏 ${res.added} 张灵感素材`);
+    } catch (e) {
+      state.statusText = '解析提示：' + e.message;
+      toast(e.message);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function ingestLocalFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const colSel = dialogEl?.querySelector('#vaultColSelect');
+    const authorInp = dialogEl?.querySelector('#vaultAuthorInput');
+    state.busy = true;
+    state.statusText = `正在导入 ${fileList.length} 个本地文件（视频将自动提取关键帧）…`;
+    if (dialogEl?.open) render();
+    try {
+      const files = [];
+      for (const f of Array.from(fileList).slice(0, 12)) {
+        const dataUrl = await new Promise((res, rej) => {
+          const fr = new FileReader();
+          fr.onload = () => res(fr.result);
+          fr.onerror = rej;
+          fr.readAsDataURL(f);
+        });
+        files.push({ name: f.name, dataUrl });
+      }
+      const title = fileList.length === 1 ? fileList[0].name.replace(/\.[^.]+$/, '') : `${fileList[0].name.replace(/\.[^.]+$/, '')} 等 ${fileList.length} 项`;
+      const r = await fetch(apiBase() + 'ingest-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          author: (authorInp?.value || '').trim() || '本地收藏',
+          platform: 'local',
+          collection: colSel?.value || '',
+          files
+        })
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '导入失败');
+      state.statusText = `已收入 ${res.added} 张素材，正在自动归类光比与调色…`;
+      await loadList();
+      toast(`已收藏 ${res.added} 张灵感素材`);
+    } catch (e) {
+      state.statusText = '导入失败：' + e.message;
+      toast(e.message);
+    } finally {
+      state.busy = false;
+      if (dialogEl?.open) render();
+    }
+  }
+
+  async function saveCurrentPhoto() {
+    if (!available()) { toast('灵感收藏夹需在桌面版（LightScope.exe）中使用'); return; }
+    const cur = photos?.[active];
+    if (!cur?.img) { toast('当前没有可收藏的照片'); return; }
+    try {
+      const c = document.createElement('canvas');
+      c.width = cur.img.width; c.height = cur.img.height;
+      c.getContext('2d').putImageData(cur.img, 0, 0);
+      const dataUrl = c.toDataURL('image/jpeg', 0.92);
+      const analysis = classifyImageData(cur.img);
+      const r = await fetch(apiBase() + 'ingest-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: cur.name || '当前照片',
+          author: '当前工作区',
+          platform: 'local',
+          files: [{ name: (cur.name || 'photo') + '.jpg', dataUrl, analysis }]
+        })
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '保存失败');
+      await loadList();
+      toast(`已收入收藏夹：${analysis.lightCat} · ${analysis.colorCat}`);
+    } catch (e) {
+      toast('收藏失败：' + e.message);
+    }
+  }
+
+  async function saveCookies() {
+    const payload = {};
+    for (const p of ['xhs', 'bilibili', 'douyin']) {
+      const el = dialogEl.querySelector('#ck_' + p);
+      if (el && el.value.trim()) payload[p] = el.value.trim();
+    }
+    if (!Object.keys(payload).length) { toast('请先粘贴需要更新的平台 Cookie'); return; }
+    const r = await fetch(apiBase() + 'cookies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const res = await r.json();
+    if (!r.ok || !res.ok) { toast(res.error || '保存失败'); return; }
+    state.cookies = res.cookies || {};
+    for (const p of ['xhs', 'bilibili', 'douyin']) {
+      const el = dialogEl.querySelector('#ck_' + p);
+      if (el) el.value = '';
+    }
+    toast('已安全保存至本机（仅用于桌面端本地解析）');
+    render();
+  }
+
+  async function clearCookie(plat) {
+    const r = await fetch(apiBase() + 'cookies', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [plat]: '' })
+    });
+    const res = await r.json();
+    if (res.ok) { state.cookies = res.cookies || {}; toast('已清除 ' + (PLAT_LABELS[plat] || plat) + ' Cookie'); render(); }
+  }
+
+  async function sendToStudio(items, asReference = false) {
+    if (!items.length) return;
+    toast(`正在载入 ${items.length} 张素材到${asReference ? '仿色参考 B' : '布光拆解'}…`);
+    try {
+      const batch = [];
+      const limit = asReference ? 900 : 1600;
+      for (const it of items.slice(0, 12)) {
+        const resp = await fetch(mediaUrl(it.file));
+        const blob = await resp.blob();
+        const file = new File([blob], (it.title || it.id) + '.jpg', { type: blob.type || 'image/jpeg' });
+        batch.push(await decode(file, limit));
+      }
+      if (!batch.length) throw Error('未能解码图片');
+      dialogEl.close();
+      if (asReference) {
+        setRefs(batch);
+        change(4);
+        toast(`已将 ${batch.length} 张灵感设为仿色参考 B`);
+      } else {
+        const keep = photos.filter(f => !f.demo);
+        photos = keep.concat(batch);
+        loadStudy(keep.length, { lighting: true });
+        change(6);
+        toast(`已送入布光拆解：${items[0].title || '灵感素材'}`);
+      }
+    } catch (e) {
+      toast('载入失败：' + e.message);
+    }
+  }
+
+  async function toggleStar(item) {
+    const next = !item.starred;
+    item.starred = next;
+    render();
+    await fetch(apiBase() + 'update-meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: item.id, starred: next })
+    });
+  }
+
+  async function deleteTarget(payload) {
+    const r = await fetch(apiBase() + 'delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (r.ok) {
+      if (payload.groupId && state.expandedGroup === payload.groupId) state.expandedGroup = null;
+      await loadList();
+      toast('已从收藏夹移除');
+    }
+  }
+
+  async function addCollection() {
+    const name = prompt('新建灵感合集名称（如：人像侧逆光、日系胶片）');
+    if (!name || !name.trim()) return;
+    await fetch(apiBase() + 'update-meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newCollection: name.trim() })
+    });
+    await loadList();
+    toast('已新建合集：' + name.trim());
+  }
+
+  // ==================== 筛选与统计 ====================
+  function filteredItems() {
+    const q = state.search.trim().toLowerCase();
+    return state.items.filter(it => {
+      if (state.viewMode === 'starred' && !it.starred) return false;
+      if (state.expandedGroup && it.groupId !== state.expandedGroup) return false;
+      if (state.filterType === 'light' && it.analysis?.lightCat !== state.filterValue) return false;
+      if (state.filterType === 'color' && it.analysis?.colorCat !== state.filterValue) return false;
+      if (state.filterType === 'author' && (it.author || '未知作者') !== state.filterValue) return false;
+      if (state.filterType === 'collection' && (it.collection || '') !== state.filterValue) return false;
+      if (q) {
+        const hay = [it.title, it.author, it.collection, it.analysis?.lightCat, it.analysis?.colorCat, PLAT_LABELS[it.platform]].join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function countBy(fn) {
+    const m = new Map();
+    for (const it of state.items) {
+      const k = fn(it);
+      if (!k) continue;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+    return m;
+  }
+
+  // ==================== 渲染 UI ====================
+  function render() {
+    if (!dialogEl) return;
+    const body = dialogEl.querySelector('#vaultRoot');
+    if (!body) return;
+
+    const lightCounts = countBy(it => it.analysis?.lightCat);
+    const colorCounts = countBy(it => it.analysis?.colorCat);
+    const authorCounts = countBy(it => it.author || '未知作者');
+    const colCounts = countBy(it => it.collection || '');
+    const items = filteredItems();
+
+    const activeClass = (t, v = '') => (state.filterType === t && state.filterValue === v) ? ' active' : '';
+    const ckDot = p => state.cookies[p]?.configured ? '<i class="v-dot on"></i>' : '<i class="v-dot"></i>';
+
+    const topAuthors = [...authorCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+
+    // 侧边多维审美分类树
+    const sidebarHtml = `
+      <aside class="v-side">
+        <div class="v-side-block">
+          <div class="v-side-title">浏览方式</div>
+          <button class="v-nav${state.viewMode === 'groups' && !state.expandedGroup ? ' active' : ''}" data-vact="mode" data-val="groups"><span>同组叠卡</span><b>${state.groups.length}</b></button>
+          <button class="v-nav${state.viewMode === 'all' ? ' active' : ''}" data-vact="mode" data-val="all"><span>全部单图 / 关键帧</span><b>${state.items.length}</b></button>
+          <button class="v-nav${state.viewMode === 'starred' ? ' active' : ''}" data-vact="mode" data-val="starred"><span>★ 星标精选</span><b>${state.items.filter(x => x.starred).length}</b></button>
+        </div>
+        <div class="v-side-block">
+          <div class="v-side-title">光比分析分类</div>
+          <button class="v-nav${activeClass('all')}" data-vact="filter" data-ft="all" data-fv=""><span>全部光比</span><b>${state.items.length}</b></button>
+          ${LIGHT_CATS.map(c => `<button class="v-nav${activeClass('light', c)}" data-vact="filter" data-ft="light" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${lightCounts.get(c) || 0}</b></button>`).join('')}
+        </div>
+        <div class="v-side-block">
+          <div class="v-side-title">调色整合分类</div>
+          ${COLOR_CATS.map(c => `<button class="v-nav${activeClass('color', c)}" data-vact="filter" data-ft="color" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colorCounts.get(c) || 0}</b></button>`).join('')}
+        </div>
+        <div class="v-side-block">
+          <div class="v-side-title">按作者聚合</div>
+          ${topAuthors.length ? topAuthors.map(([a, cnt]) => `<button class="v-nav${activeClass('author', a)}" data-vact="filter" data-ft="author" data-fv="${esc(a)}"><span>${esc(a)}</span><b>${cnt}</b></button>`).join('') : '<div class="v-empty-mini">暂无作者</div>'}
+        </div>
+        <div class="v-side-block">
+          <div class="v-side-title">自定义审美合集 <button class="v-mini-add" data-vact="addCol" title="新建合集">+</button></div>
+          ${state.collections.map(c => `<button class="v-nav${activeClass('collection', c)}" data-vact="filter" data-ft="collection" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colCounts.get(c) || 0}</b></button>`).join('')}
+        </div>
+      </aside>
+    `;
+
+    // Cookie 登录态配置面板
+    const cookiePanel = state.showCookies ? `
+      <div class="v-cookie-box">
+        <div class="v-cookie-head">
+          <b>平台浏览器 Cookie 登录态（仅存本机 %LocalAppData%\\LightScope\\Vault\\cookies.json）</b>
+          <span>在 Chrome / Edge 登录对应网站 → F12 → Network 任意请求 → 复制请求头中的 <code>Cookie</code> 值粘贴到下方（支持 Netscape cookies.txt）。</span>
+        </div>
+        <div class="v-cookie-grid">
+          ${[['xhs', '小红书 (xiaohongshu.com)'], ['bilibili', 'B站 (bilibili.com)'], ['douyin', '抖音 (douyin.com)']].map(([k, lbl]) => `
+            <div class="v-ck-row">
+              <label>${ckDot(k)} ${lbl} ${state.cookies[k]?.configured ? `<small>已配置 (${state.cookies[k].length} 字符)</small>` : '<small>未配置</small>'}</label>
+              <div class="v-ck-inp">
+                <input id="ck_${k}" type="password" placeholder="粘贴新的 ${PLAT_LABELS[k]} Cookie（留空保持不变）">
+                ${state.cookies[k]?.configured ? `<button type="button" data-vact="clearCk" data-val="${k}">清除</button>` : ''}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <div class="v-cookie-actions">
+          <button type="button" class="main" data-vact="saveCk">保存登录态</button>
+          <button type="button" data-vact="toggleCk">收起</button>
+        </div>
+      </div>
+    ` : '';
+
+    // 主网格：同组叠卡 vs 单图展开
+    let gridHtml = '';
+    if (!items.length) {
+      gridHtml = `<div class="v-empty"><h3>灵感收藏夹暂无匹配素材</h3><p>在上方粘贴 <b>小红书 / B站 / 抖音</b> 链接（自动抓高清图与视频关键帧），或点击「导入本地图/视频」、「收入当前照片」开始积累你的光比与调色审美库。</p></div>`;
+    } else if (state.viewMode === 'groups' && !state.expandedGroup) {
+      // 按 groupId 聚成一叠叠会话/帖子卡片
+      const byGroup = new Map();
+      for (const it of items) {
+        if (!byGroup.has(it.groupId)) byGroup.set(it.groupId, []);
+        byGroup.get(it.groupId).push(it);
+      }
+      gridHtml = `<div class="v-grid">${[...byGroup.entries()].map(([gid, arr]) => {
+        const lead = arr[0];
+        const a = lead.analysis;
+        const pal = (a?.palette || []).map(h => `<i style="background:${h}"></i>`).join('');
+        return `
+          <article class="v-card v-stack" data-gid="${esc(gid)}">
+            <div class="v-thumb" data-vact="openGroup" data-val="${esc(gid)}">
+              <img src="${mediaUrl(lead.file)}" loading="lazy" alt="${esc(lead.title)}">
+              <span class="v-plat p-${esc(lead.platform)}">${esc(PLAT_LABELS[lead.platform] || lead.platform)}</span>
+              <span class="v-stack-cnt">${arr.length} ${lead.kind === 'video_frame' ? '关键帧' : '张'}</span>
+            </div>
+            <div class="v-card-body">
+              <div class="v-card-title" title="${esc(lead.title)}">${esc(lead.title)}</div>
+              <div class="v-card-meta"><span>@${esc(lead.author || '未知')}</span>${a ? `<span>光比 ${esc(a.ratio)}</span>` : '<span>分析中…</span>'}</div>
+              ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
+              <div class="v-card-ops">
+                <button data-vact="openGroup" data-val="${esc(gid)}">展开同组</button>
+                <button data-vact="toLight" data-val="${esc(lead.id)}">布光拆解</button>
+                <button data-vact="groupToRef" data-val="${esc(gid)}">整组仿色 B</button>
+                <button class="danger" data-vact="delGroup" data-val="${esc(gid)}" title="删除整组">×</button>
+              </div>
+            </div>
+          </article>`;
+      }).join('')}</div>`;
+    } else {
+      const backBar = state.expandedGroup ? `<div class="v-subbar"><button data-vact="closeGroup">← 返回同组叠卡</button><span>当前组共 ${items.length} 张素材</span><button data-vact="groupToRef" data-val="${esc(state.expandedGroup)}">整组设为仿色参考 B</button></div>` : '';
+      gridHtml = backBar + `<div class="v-grid">${items.map(it => {
+        const a = it.analysis;
+        const pal = (a?.palette || []).map(h => `<i style="background:${h}"></i>`).join('');
+        return `
+          <article class="v-card">
+            <div class="v-thumb" data-vact="toLight" data-val="${esc(it.id)}">
+              <img src="${mediaUrl(it.file)}" loading="lazy" alt="${esc(it.title)}">
+              <span class="v-plat p-${esc(it.platform)}">${esc(PLAT_LABELS[it.platform] || it.platform)}${it.kind === 'video_frame' ? ' · 帧' : ''}</span>
+              <button class="v-star${it.starred ? ' on' : ''}" data-vact="star" data-val="${esc(it.id)}" title="星标">${it.starred ? '★' : '☆'}</button>
+            </div>
+            <div class="v-card-body">
+              <div class="v-card-title" title="${esc(it.title)}">${esc(it.title)}</div>
+              <div class="v-card-meta"><span>@${esc(it.author || '未知')}</span>${a ? `<span>光比 ${esc(a.ratio)} · 亮度 ${a.avgLuma}</span>` : '<span>分析中…</span>'}</div>
+              ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
+              <div class="v-card-ops">
+                <button class="main" data-vact="toLight" data-val="${esc(it.id)}">布光拆解</button>
+                <button data-vact="toRef" data-val="${esc(it.id)}">仿色参考 B</button>
+                <button class="danger" data-vact="delItem" data-val="${esc(it.id)}" title="删除">×</button>
+              </div>
+            </div>
+          </article>`;
+      }).join('')}</div>`;
+    }
+
+    body.innerHTML = `
+      <div class="v-top">
+        <div class="v-ingest-row">
+          <input id="vaultUrlInput" type="text" placeholder="粘贴小红书 / B站 / 抖音分享链接或整段分享口令（视频自动提取高光关键帧）…" ${state.busy ? 'disabled' : ''}>
+          <select id="vaultColSelect" title="归入合集">
+            <option value="">默认不分组</option>
+            ${state.collections.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+          </select>
+          <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析收藏'}</button>
+          <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
+          <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
+          <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
+        </div>
+        <div class="v-toolbar">
+          <input id="vaultSearch" type="search" value="${esc(state.search)}" placeholder="搜索标题、作者、光比或调色标签…">
+          <input id="vaultAuthorInput" type="text" placeholder="本地导入作者名（选填）">
+          <span class="v-status">${esc(state.statusText || (state.ffmpeg ? '视频关键帧引擎就绪 (FFmpeg)' : '提示：未检测到 FFmpeg，视频链接将仅存封面'))}</span>
+        </div>
+        ${cookiePanel}
+      </div>
+      <div class="v-main">
+        ${sidebarHtml}
+        <section class="v-content">${gridHtml}</section>
+      </div>
+    `;
+
+    const searchEl = body.querySelector('#vaultSearch');
+    if (searchEl) searchEl.oninput = e => { state.search = e.target.value; render(); };
+  }
+
+  function bindDialog() {
+    if (dialogEl) return;
+    dialogEl = document.getElementById('vaultDialog');
+    if (!dialogEl) return;
+    const fileInp = document.getElementById('vaultLocalFiles');
+    if (fileInp) fileInp.onchange = e => { ingestLocalFiles(e.target.files); fileInp.value = ''; };
+
+    dialogEl.addEventListener('click', e => {
+      const btn = e.target.closest('[data-vact]');
+      if (!btn) return;
+      e.stopPropagation();
+      const act = btn.dataset.vact, val = btn.dataset.val || '';
+      if (act === 'ingestUrl') ingestUrl();
+      else if (act === 'pickLocal') fileInp?.click();
+      else if (act === 'saveCur') saveCurrentPhoto();
+      else if (act === 'toggleCk') { state.showCookies = !state.showCookies; render(); }
+      else if (act === 'saveCk') saveCookies();
+      else if (act === 'clearCk') clearCookie(val);
+      else if (act === 'addCol') addCollection();
+      else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
+      else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
+      else if (act === 'openGroup') { state.expandedGroup = val; render(); }
+      else if (act === 'closeGroup') { state.expandedGroup = null; render(); }
+      else if (act === 'star') { const it = state.items.find(x => x.id === val); if (it) toggleStar(it); }
+      else if (act === 'toLight') { const it = state.items.find(x => x.id === val); if (it) sendToStudio([it], false); }
+      else if (act === 'toRef') { const it = state.items.find(x => x.id === val); if (it) sendToStudio([it], true); }
+      else if (act === 'groupToRef') { const grp = state.items.filter(x => x.groupId === val); if (grp.length) sendToStudio(grp, true); }
+      else if (act === 'delItem') deleteTarget({ id: val });
+      else if (act === 'delGroup') deleteTarget({ groupId: val });
+    });
+  }
+
+  async function open() {
+    if (!available()) { toast('灵感收藏夹需在桌面版（LightScope.exe）中使用'); return; }
+    bindDialog();
+    if (!dialogEl) return;
+    dialogEl.showModal();
+    render();
+    try { await loadList(); } catch (e) { state.statusText = e.message; render(); }
+  }
+
+  // 初始化顶部入口按钮
+  function initVaultBtn() {
+    const btn = document.getElementById('vaultBtn');
+    if (btn) {
+      btn.hidden = !available();
+      btn.onclick = () => open();
+    }
+    if (available()) loadList().catch(() => {});
+  }
+  if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', initVaultBtn);
+  else initVaultBtn();
+
+  return { available, open, loadList, saveCurrentPhoto, classifyImageData };
+})();

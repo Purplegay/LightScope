@@ -148,11 +148,12 @@ sealed class Share:IDisposable {
     readonly byte[] html;
     readonly string? aiDir;
     readonly RigLlmHost? rigLlm;
+    readonly VaultHost? vault;
     public string Url {get;}
     readonly IReadOnlyDictionary<string,string>? models;
     public Share(IPAddress ip,byte[] content,string? assetsDir=null,IReadOnlyDictionary<string,string>? modelFiles=null){
         html=content;aiDir=assetsDir;models=modelFiles;
-        if(IPAddress.IsLoopback(ip))rigLlm=new RigLlmHost();
+        if(IPAddress.IsLoopback(ip)){rigLlm=new RigLlmHost();vault=new VaultHost();}
         socket=new(ip,0);socket.Start(16);
         Url="http://"+socket.LocalEndpoint+path;
         _=Serve(stop.Token);
@@ -162,6 +163,9 @@ sealed class Share:IDisposable {
         ".wasm"=>"application/wasm",
         ".json"=>"application/json; charset=utf-8",
         ".glb"=>"model/gltf-binary",
+        ".jpg" or ".jpeg"=>"image/jpeg",
+        ".png"=>"image/png",
+        ".webp"=>"image/webp",
         _=>"application/octet-stream"
     };
     string? ResolveAsset(string reqPath){
@@ -231,6 +235,54 @@ sealed class Share:IDisposable {
                 await stream.WriteAsync(respBody,timeout.Token);
                 return;
             }
+            if(vault!=null&&reqPath.StartsWith(path+"/api/vault/",StringComparison.Ordinal)){
+                string sub=reqPath[(path+"/api/vault/").Length..];
+                if(method=="GET"&&sub=="list"){
+                    var (st,body)=await vault.ListAsync(timeout.Token);
+                    await WriteJsonAsync(stream,st,body,timeout.Token);
+                    return;
+                }
+                if(method=="GET"&&sub.StartsWith("media/",StringComparison.Ordinal)){
+                    string? mf=vault.ResolveMediaFile(sub["media/".Length..]);
+                    if(mf!=null){
+                        var fi=new FileInfo(mf);
+                        timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                        string response="HTTP/1.1 200 OK\r\nContent-Type: "+MimeType(mf)+"\r\nContent-Length: "+fi.Length+"\r\nCache-Control: public, max-age=3600\r\nConnection: close\r\n\r\n";
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes(response),timeout.Token);
+                        using var fs=File.OpenRead(mf);
+                        await fs.CopyToAsync(stream,65536,timeout.Token);
+                        return;
+                    }
+                }
+                if(method=="POST"){
+                    int cl=0;
+                    foreach(var line in request.Split("\r\n"))
+                        if(line.StartsWith("Content-Length:",StringComparison.OrdinalIgnoreCase))
+                            int.TryParse(line["Content-Length:".Length..].Trim(),out cl);
+                    if(cl>0&&cl<=96*1024*1024){
+                        timeout.CancelAfter(TimeSpan.FromMinutes(3));
+                        byte[] reqBody=new byte[cl];
+                        int bodyStart=headEnd+4,have=Math.Min(cl,n-bodyStart);
+                        if(have>0)Buffer.BlockCopy(header,bodyStart,reqBody,0,have);
+                        while(have<cl){
+                            int r=await stream.ReadAsync(reqBody.AsMemory(have,cl-have),timeout.Token);
+                            if(r==0)break;
+                            have+=r;
+                        }
+                        var (st,respBody)=sub switch{
+                            "cookies"=>await vault.SaveCookiesAsync(reqBody,timeout.Token),
+                            "ingest-url"=>await vault.IngestUrlAsync(reqBody,timeout.Token),
+                            "ingest-local"=>await vault.IngestLocalAsync(reqBody,timeout.Token),
+                            "update-analysis"=>await vault.UpdateAnalysisAsync(reqBody,timeout.Token),
+                            "update-meta"=>await vault.UpdateMetaAsync(reqBody,timeout.Token),
+                            "delete"=>await vault.DeleteAsync(reqBody,timeout.Token),
+                            _=>((int)404,Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"Not Found\"}"))
+                        };
+                        await WriteJsonAsync(stream,st,respBody,timeout.Token);
+                        return;
+                    }
+                }
+            }
             string? asset=method=="GET"?ResolveAsset(reqPath):null;
             if(asset!=null){
                 var fi=new FileInfo(asset);
@@ -253,7 +305,13 @@ sealed class Share:IDisposable {
             }
         }catch(Exception) when(token.IsCancellationRequested){}
     }
-    public void Dispose(){stop.Cancel();socket.Stop();rigLlm?.Dispose();stop.Dispose();}
+    static async Task WriteJsonAsync(NetworkStream stream,int status,byte[] body,CancellationToken ct){
+        string reason=status switch{200=>"OK",400=>"Bad Request",404=>"Not Found",422=>"Unprocessable Entity",_=>"Error"};
+        string resp=$"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(resp),ct);
+        await stream.WriteAsync(body,ct);
+    }
+    public void Dispose(){stop.Cancel();socket.Stop();rigLlm?.Dispose();vault?.Dispose();stop.Dispose();}
 }
 
 sealed class Phone:Window{

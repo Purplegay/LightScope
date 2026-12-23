@@ -2,6 +2,20 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.38.0 灵感收藏夹（分支 `feat/inspiration-vault`）
+
+**当前结论**　已在独立分支 `feat/inspiration-vault` 实现 **LightScope 1.38.0 灵感收藏夹（Inspiration Vault）**，用于小红书、B站、抖音图文/视频的摄影审美积累与多维归类：
+1. **桌面端本机解析与持久化服务（`desktop/VaultHost.cs`、`desktop/Program.cs`）**：
+   - 本地持久化于 `%LocalAppData%\LightScope\Vault\`（`vault.json`、`cookies.json`、`media/`），仅本机回环访问；
+   - 支持粘贴小红书（`xhslink.com`/`xiaohongshu.com`）、B站（`b23.tv`/`bilibili.com`）、抖音（`v.douyin.com`/`douyin.com`）分享链接或整段分享口令，自动追踪短链重定向并提取高清图集或视频流；
+   - 支持配置各平台浏览器 Cookie 登录态（支持标准 `Cookie:` 请求头与 Netscape `cookies.txt`），安全保存于本机 `cookies.json` 并在解析时自动携带；
+   - 视频链接与本地拖入的视频文件自动通过本机 `ffmpeg` 执行场景变化检测（`gt(scene,0.28)` + `thumbnail=24` 兜底）提取 4–8 张代表性高光关键帧并自动聚为同组。
+2. **摄影审美多维归类与工作区联动（`shared/vault.js`、`shared/vault.css`）**：
+   - 借鉴 `QQMediaCleaner` 叠卡聚簇与多维侧边分类树设计，按 **光比分析（6 类）**、**调色整合（6 类）**、**作者聚合**、**同组叠卡** 与 **自定义审美合集** 五大维度自动归类与筛选；
+   - 每张收藏素材自动提取光比（如 `4.8:1`）、平均亮度、4 色主色卡条，并支持一键 **「布光拆解」**（载入为主图 A）、**「仿色参考 B」**（单图或整组一键进入双图仿色对比）与 **「收入当前照片」**。
+
+---
+
 ## 接手先读 · 1.37.5 主舞台动态纹理槽保护、零槽皮肤微高光与 floorReturn 层级剪枝
 
 **当前结论**　1.37.5 已更新到 `C:\LightScope`。从架构层彻底消除多灯 WebGL 16 纹理槽溢出的隐患，同时为自动拟合与主舞台热路径再提速：

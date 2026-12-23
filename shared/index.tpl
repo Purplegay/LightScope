@@ -20,6 +20,7 @@
 <button id="motion" aria-label="流光动效" aria-pressed="false" title="流光动效">
  <svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 10v4"/><path d="M7.5 6v12"/><path d="M12 3v18"/><path d="M16.5 7v10"/><path d="M21 10v4"/></g></svg>
 </button>
+<button id="vaultBtn" title="灵感收藏夹 · 小红书/B站/抖音光比与调色审美库" hidden>★ <span>灵感收藏</span><b id="vaultCount" hidden></b></button>
 <button id="save"><i data-i="download"></i>导出</button>
 <button class="main" id="open"><i data-i="image-plus"></i><span>导入<span class="wide">照片</span></span></button></header>
 <nav aria-label="工作区"><div id="slider"></div></nav>
@@ -56,5 +57,7 @@
  <div id="cropMargins"></div>
  <div class="row"><small id="cropNote">仅用于 B 图分析，原文件不变</small><button id="cropApply" class="main">应用裁切</button></div>
 </dialog>
+<input type="file" id="vaultLocalFiles" accept="image/*,video/*" multiple hidden>
+<dialog id="vaultDialog"><form method="dialog"><h2>★ 灵感收藏夹 <small>光比分析 · 调色整合 · 作者与同组归类</small></h2><button aria-label="关闭">×</button></form><div id="vaultRoot"></div></dialog>
 <div id="note" role="status"></div>
 <script>/*JS*/</script></body></html>
