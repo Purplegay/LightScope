@@ -477,6 +477,79 @@ const inspirationVault = (() => {
     }
   }
 
+  async function ingestFolderFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const mediaFiles = Array.from(fileList).filter(f => /\.(jpe?g|png|webp|mp4|mov|webm|mkv|m4v)$/i.test(f.name));
+    if (!mediaFiles.length) { toast('所选文件夹中未找到图片或视频文件'); return; }
+
+    // 按子目录聚组，顶层文件夹名作为默认合集名
+    const firstRel = (mediaFiles[0].webkitRelativePath || '').replace(/\\/g, '/');
+    const rootFolder = firstRel.includes('/') ? firstRel.split('/')[0] : '本地文件夹';
+    const byFolder = new Map();
+    for (const f of mediaFiles) {
+      const rel = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+      const parts = rel.split('/');
+      const groupName = parts.length >= 3 ? parts[parts.length - 2] : rootFolder;
+      if (!byFolder.has(groupName)) byFolder.set(groupName, []);
+      byFolder.get(groupName).push(f);
+    }
+
+    const authorInp = dialogEl.querySelector('#vaultAuthorInput');
+    const author = (authorInp?.value || '').trim() || rootFolder;
+    state.busy = true;
+    let done = 0, addedTotal = 0;
+    const total = mediaFiles.length;
+    render();
+    try {
+      for (const [groupName, list] of byFolder.entries()) {
+        let groupId = '';
+        // 每批 6 个文件分批入库，避免大文件夹内存峰值
+        for (let i = 0; i < list.length; i += 6) {
+          const chunk = list.slice(i, i + 6);
+          state.statusText = `正在导入文件夹「${rootFolder}」(${done}/${total}) · ${groupName}…`;
+          render();
+          const files = [];
+          for (const f of chunk) {
+            const dataUrl = await new Promise((res, rej) => {
+              const fr = new FileReader();
+              fr.onload = () => res(fr.result);
+              fr.onerror = rej;
+              fr.readAsDataURL(f);
+            });
+            files.push({ name: f.name, dataUrl });
+            done++;
+          }
+          const r = await fetch(apiBase() + 'ingest-local', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: groupName,
+              author,
+              platform: 'local',
+              collection: rootFolder,
+              groupId: groupId || undefined,
+              files
+            })
+          });
+          const res = await r.json();
+          if (r.ok && res.ok) {
+            if (!groupId && res.groupId) groupId = res.groupId;
+            addedTotal += (res.added || files.length);
+          }
+        }
+      }
+      await loadList();
+      state.statusText = `已导入文件夹「${rootFolder}」共 ${addedTotal} 份素材（已按子目录聚组）`;
+      toast(`文件夹导入完成：共 ${addedTotal} 份素材`);
+    } catch (e) {
+      toast('导入文件夹失败：' + e.message);
+      state.statusText = '导入失败：' + e.message;
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
   async function ingestLocalFiles(fileList) {
     if (!fileList || !fileList.length) return;
     const authorInp = dialogEl?.querySelector('#vaultAuthorInput');
@@ -1322,6 +1395,7 @@ const inspirationVault = (() => {
           <input id="vaultUrlInput" type="text" placeholder="粘贴小红书 / B站 / 抖音 / 单独视频直链(.mp4/.m3u8)或任意网页链接（解析后自由勾选）…" ${state.busy ? 'disabled' : ''}>
           <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析选图'}</button>
           <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
+          <button type="button" data-vact="pickFolder" ${state.busy ? 'disabled' : ''} title="选择整个本地文件夹（含子目录）批量导入到收藏夹">导入文件夹</button>
           <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
           <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${activeLinksCount ? `<i class="v-dot on"></i> 解析中 (${activeLinksCount})` : pendingLinksCount ? `<i class="v-dot on"></i> 链接列表 (${pendingLinksCount})` : `链接列表 (${state.links.length})`}</button>
           <button type="button" data-vact="batchClean" ${state.busy ? 'disabled' : ''} title="批量扫描当前收藏，自动去白/黑边并把九宫格拆成多份存库">一键拆图/去边</button>
@@ -1429,6 +1503,18 @@ const inspirationVault = (() => {
     if (!dialogEl) return;
     const fileInp = document.getElementById('vaultLocalFiles');
     if (fileInp) fileInp.onchange = e => { ingestLocalFiles(e.target.files); fileInp.value = ''; };
+    let folderInp = document.getElementById('vaultFolderInput');
+    if (!folderInp) {
+      folderInp = document.createElement('input');
+      folderInp.id = 'vaultFolderInput';
+      folderInp.type = 'file';
+      folderInp.multiple = true;
+      folderInp.setAttribute('webkitdirectory', '');
+      folderInp.setAttribute('directory', '');
+      folderInp.hidden = true;
+      dialogEl.appendChild(folderInp);
+    }
+    folderInp.onchange = e => { ingestFolderFiles(e.target.files); folderInp.value = ''; };
     let zipInp = document.getElementById('vaultImportZipInput');
     if (!zipInp) {
       zipInp = document.createElement('input');
@@ -1456,6 +1542,7 @@ const inspirationVault = (() => {
       const act = btn.dataset.vact, val = btn.dataset.val || '';
       if (act === 'ingestUrl') ingestUrl();
       else if (act === 'pickLocal') fileInp?.click();
+      else if (act === 'pickFolder') folderInp?.click();
       else if (act === 'saveCur') saveCurrentPhoto();
       else if (act === 'toggleCk') { state.showCookies = !state.showCookies; state.showAuto = false; state.showTransfer = false; render(); }
       else if (act === 'toggleAuto') { state.showAuto = !state.showAuto; state.showCookies = false; state.showTransfer = false; render(); if (state.showAuto) pollQueue(); }
