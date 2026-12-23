@@ -674,6 +674,30 @@ sealed partial class VaultHost : IDisposable {
                     changed = true;
                 }
             }
+            if (req["deleteCollection"]?.GetValue<string>() is string dc && !string.IsNullOrWhiteSpace(dc)) {
+                string targetCol = dc.Trim();
+                var cols = vault["collections"]!.AsArray();
+                for (int i = cols.Count - 1; i >= 0; i--) {
+                    if (string.Equals(cols[i]?.GetValue<string>(), targetCol, StringComparison.OrdinalIgnoreCase)) {
+                        cols.RemoveAt(i);
+                        changed = true;
+                    }
+                }
+                foreach (var node in vault["items"]!.AsArray()) {
+                    var o = node?.AsObject();
+                    if (o != null && string.Equals(o["collection"]?.GetValue<string>(), targetCol, StringComparison.OrdinalIgnoreCase)) {
+                        o["collection"] = "";
+                        changed = true;
+                    }
+                }
+                foreach (var node in vault["groups"]!.AsArray()) {
+                    var g = node?.AsObject();
+                    if (g != null && string.Equals(g["collection"]?.GetValue<string>(), targetCol, StringComparison.OrdinalIgnoreCase)) {
+                        g["collection"] = "";
+                        changed = true;
+                    }
+                }
+            }
             if (changed) SaveVaultUnsafe(vault);
             return (200, Encoding.UTF8.GetBytes("{\"ok\":true}"));
         } finally { gate.Release(); }

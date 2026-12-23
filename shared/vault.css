@@ -138,3 +138,7 @@
 .v-lb-nav:disabled{opacity:.25;cursor:not-allowed}
 .v-lb-ops{display:flex;align-items:center;justify-content:center;gap:8px;padding:10px 14px;border-top:1px solid #22324c;flex-wrap:wrap}
 .v-lb-link{color:#77b4ff;font-size:12px;text-decoration:none;margin-left:8px}
+.v-col-row{display:flex;align-items:center;gap:4px}
+.v-col-row .v-nav{flex:1;min-width:0}
+.v-col-del{width:22px;height:24px;padding:0;border:none;border-radius:6px;background:transparent;color:#8fa6c5;font-size:14px;cursor:pointer;flex-shrink:0;opacity:.55}
+.v-col-del:hover{opacity:1;color:#ff8ea0;background:rgba(255,100,120,.14)}

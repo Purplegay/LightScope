@@ -873,6 +873,24 @@ const inspirationVault = (() => {
     }
   }
 
+  async function deleteCollection(name) {
+    if (!name) return;
+    if (!confirm(`确定删除合集「${name}」？（该合集内的图片会保留，仅取消合集归类）`)) return;
+    const r = await fetch(apiBase() + 'update-meta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deleteCollection: name })
+    });
+    if (r.ok) {
+      if (state.filterType === 'collection' && state.filterValue === name) {
+        state.filterType = 'all';
+        state.filterValue = '';
+      }
+      await loadList();
+      toast('已删除合集：' + name);
+    }
+  }
+
   async function addCollection() {
     const name = prompt('新建灵感合集名称（如：人像侧逆光、日系胶片）');
     if (!name || !name.trim()) return;
@@ -982,7 +1000,7 @@ const inspirationVault = (() => {
         </div>
         <div class="v-side-block">
           <div class="v-side-title">自定义审美合集 <button class="v-mini-add" data-vact="addCol" title="新建合集">+</button></div>
-          ${state.collections.map(c => `<button class="v-nav${activeClass('collection', c)}" data-vact="filter" data-ft="collection" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colCounts.get(c) || 0}</b></button>`).join('')}
+          ${state.collections.map(c => `<div class="v-col-row"><button class="v-nav${activeClass('collection', c)}" data-vact="filter" data-ft="collection" data-fv="${esc(c)}"><span>${esc(c)}</span><b>${colCounts.get(c) || 0}</b></button><button class="v-col-del" data-vact="delCol" data-val="${esc(c)}" title="删除合集「${esc(c)}」">×</button></div>`).join('')}
         </div>
       </aside>
     `;
@@ -1458,6 +1476,7 @@ const inspirationVault = (() => {
       else if (act === 'saveCk') saveCookies();
       else if (act === 'clearCk') clearCookie(val);
       else if (act === 'addCol') addCollection();
+      else if (act === 'delCol') deleteCollection(val);
       else if (act === 'mode') { state.viewMode = val; state.expandedGroup = null; render(); }
       else if (act === 'filter') { state.filterType = btn.dataset.ft; state.filterValue = btn.dataset.fv; state.expandedGroup = null; render(); }
       else if (act === 'openGroup') { state.expandedGroup = val; render(); }
