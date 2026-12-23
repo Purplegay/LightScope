@@ -2,6 +2,16 @@
 
 所有相对路径和命令均以当前工作区 `C:\LightScope`（独立 git worktree，分支 `opt/1.36.17`）为准。
 
+## 接手先读 · 1.37.2 皮肤次表面散射 SSS、微毛孔法线、光学光晕与主舞台按灯增量缓存
+
+**当前结论**　1.37.2 已更新到 `C:\LightScope`。在 1.37.1 真人扫描头雕基础上，从光学材质写实度与 3D 影棚交互性能两端同步升级：
+1. **皮肤次表面散射（Skin SSS，`shared/studio3d.js::applySkinSSS`）**：基于真实带阴影的 `reflectedLight.directDiffuse` 在明暗交界带与掠射边缘注入亮度守恒（0.998×）的真皮血色暖移（`vec3(1.18, 0.96, 0.84)`），消除侧光与伦勃朗光下的石膏发灰感，关灯严格归零、不偏移五官测光亮度。
+2. **程序化微米级皮肤毛孔法线（`skinMicroNormal`）**：零外部贴图依赖，内存一次性生成 `128×128` 无缝平铺多频皮肤微肌理法线贴图挂接 `skinMat.normalMap`（`normalScale = 0.085`），让 `RectAreaLight` 与 `PMREM` 在真人扫描头雕额头/鼻梁/颧骨上的高光呈现真实皮脂微散质感。
+3. **主舞台灯具发光面光学光晕（`fixtureGlowTex`）**：在主舞台展示态（`!framed()`，绝不进入 `openReview` 复核帧）为开启灯具挂接柔和径向高斯发光光晕 `Sprite`（`AdditiveBlending`，随灯色、功率与开关实时联动，关灯或 `#000000` 严格隐藏）。
+4. **主舞台按灯增量缓存与拖拽性能优化（`syncLights` + `scheduleSyncLights` + `_blockers`）**：主舞台维护 `liveRigCache` 按灯增量复用 `SpotLight`/`RectAreaLight`/1024×1024 阴影图/`floorReturn` 积分与灯架几何，拖动单灯时其余灯 100% 原地复用；`floorReturn` 静态缓存 `model.userData._blockers` 消除 `LeePerrySmith` 9,279 顶点逐灯重复 `Box3` 遍历；拖拽 `pointermove` 接入 `requestAnimationFrame` 合帧（外部直接调用 `syncLights()` 保持同步即时生效）。
+
+---
+
 ## 接手先读 · 1.37.1 接入高精度 3D 真人扫描头雕（LeePerrySmith.glb + GLTFLoader）
 
 **当前结论**　1.37.1 已更新到 `C:\LightScope`。引入官方 `three@0.175.0` 的 `GLTFLoader.js`（116 KB）与高精度 3D 真人激光扫描头雕 `LeePerrySmith.glb`（405 KB，9,279 顶点 / 17,684 三角面，均已纳入 `ai-assets.json` SHA-256 离线校验与 `build.cjs` 离线打包），替换手写球体拼装头，并按鼻尖 `(0, 1.54, 0.163)` 与头高 `0.1725 m` 毫米级对齐现有五官测光坐标（无离线模型时自动平滑回退程序化头模；多人模式同步改为 `userData.isHead` 标记）。

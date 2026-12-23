@@ -4,6 +4,7 @@
  let lightGroup=null,pickables=[],labelAnchors=[],camDist=5.0,camTargetX=0,camTargetY=1.22,camTargetZ=0,activeCanvas=null;
  let subject=null,subjectData=null;
  let roomGroup=null,hemiLight=null,probeLight=null,envCache=new WeakMap(),outdoorMode=false,ltcReady=false,headScanGeo=null;
+ let skinNormTex=null,glowSpriteTex=null,liveRigCache=[],liveCacheSubject=null,syncRaf=0;
  const presets={
    '3d':{yaw:-26,pitch:22,dist:5.0,ty:1.22},
    'face':{yaw:-10,pitch:6,dist:1.45,ty:1.54},
@@ -107,6 +108,87 @@
    probe.intensity=.11;
  }
 
+ // Procedural seamless micro-skin pore normal map (zero external asset cost)
+ // so RectAreaLight & PMREM highlights break up like real skin instead of smooth plaster.
+ function skinMicroNormal(T){
+   if(skinNormTex)return skinNormTex;
+   const n=128,h=new Float32Array(n*n);
+   const hash=(x,y)=>{
+     const s=Math.sin(((x%n+n)%n)*127.1+((y%n+n)%n)*311.7)*43758.5453;
+     return s-Math.floor(s);
+   };
+   const vnoise=(x,y,freq)=>{
+     const fx=x*freq/n,fy=y*freq/n,ix=Math.floor(fx),iy=Math.floor(fy);
+     const ux=fx-ix,uy=fy-iy,sx=ux*ux*(3-2*ux),sy=uy*uy*(3-2*uy);
+     const a=hash(ix,iy),b=hash(ix+1,iy),c=hash(ix,iy+1),d=hash(ix+1,iy+1);
+     return a+(b-a)*sx+(c-a)*sy+(a-b-c+d)*sx*sy;
+   };
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+     h[y*n+x]=.55*vnoise(x,y,32)+.30*vnoise(x,y,64)+.15*hash(x,y);
+   }
+   const data=new Uint8Array(n*n*4);
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+     const xm=(x-1+n)%n,xp=(x+1)%n,ym=(y-1+n)%n,yp=(y+1)%n;
+     const dx=(h[y*n+xp]-h[y*n+xm])*1.35,dy=(h[yp*n+x]-h[ym*n+x])*1.35;
+     const len=Math.hypot(dx,dy,1);
+     data.set([
+       Math.round(((-dx/len)*.5+.5)*255),
+       Math.round(((-dy/len)*.5+.5)*255),
+       Math.round(((1/len)*.5+.5)*255),
+       255
+     ],(y*n+x)*4);
+   }
+   const tex=new T.DataTexture(data,n,n,T.RGBAFormat);
+   tex.wrapS=tex.wrapT=T.RepeatWrapping;
+   tex.repeat.set(14,14);
+   tex.magFilter=tex.minFilter=T.LinearFilter;
+   tex.needsUpdate=true;
+   skinNormTex=tex;
+   return tex;
+ }
+
+ // Soft radial Gaussian glow sprite texture for studio fixture optical bloom (display-only).
+ function fixtureGlowTex(T){
+   if(glowSpriteTex)return glowSpriteTex;
+   const n=64,data=new Uint8Array(n*n*4);
+   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+     const dx=(x+.5)*2/n-1,dy=(y+.5)*2/n-1,r2=dx*dx+dy*dy;
+     const a=r2>=1?0:Math.exp(-4.6*r2)*Math.pow(1-r2,1.6);
+     const v=Math.round(clamp(a,0,1)*255);
+     data.set([255,255,255,v],(y*n+x)*4);
+   }
+   const tex=new T.DataTexture(data,n,n,T.RGBAFormat);
+   tex.magFilter=tex.minFilter=T.LinearFilter;
+   tex.needsUpdate=true;
+   glowSpriteTex=tex;
+   return tex;
+ }
+
+ // Physically-driven dermal Subsurface Scattering (SSS) terminator warmth.
+ // Modulates real shadowed directDiffuse near the shadow terminator & grazing edges
+ // while preserving overall luminance; strictly zero when lights are off.
+ function applySkinSSS(T,mat,strength=.26){
+   const u=mat.userData.sss={value:strength};
+   const previous=mat.onBeforeCompile,key=mat.customProgramCacheKey();
+   mat.customProgramCacheKey=()=>key+'-sss';
+   mat.onBeforeCompile=function(shader,renderer){
+     previous.call(this,shader,renderer);
+     shader.uniforms.sssStrength=u;
+     shader.fragmentShader='uniform float sssStrength;\n'+shader.fragmentShader.replace(
+       '#include <lights_fragment_end>',`#include <lights_fragment_end>
+       {
+         float diffLum = dot(reflectedLight.directDiffuse, vec3(.2126, .7152, .0722));
+         float termBand = smoothstep(.012, .20, diffLum) * (1. - smoothstep(.18, .62, diffLum));
+         float nv = clamp(dot(normalize(geometryNormal), normalize(geometryViewDir)), 0., 1.);
+         float edgeScatter = .55 + .45 * pow(1. - nv, 2.2);
+         vec3 warmShift = vec3(1.18, .96, .84);
+         float w = clamp(sssStrength * termBand * edgeScatter, 0., .38);
+         reflectedLight.directDiffuse = mix(reflectedLight.directDiffuse, reflectedLight.directDiffuse * warmShift, w);
+       }`);
+   };
+   mat.needsUpdate=true;
+ }
+
  // Physical grazing-angle Fresnel rim on skin and fabric. Multiplies
  // real shadowed directDiffuse so unlit backs never glow artificially.
  function applyFresnel(T,mat,strength,power){
@@ -130,9 +212,10 @@
  // 构建带真实额头/眉弓/眼窝/鼻梁/颧骨/嘴唇/下巴起伏的 3D 雕塑人像，以呈现真实伦勃朗影与鼻侧影。
  function buildMannequin(T){
    const g=new T.Group();
-   const skinMat=new T.MeshPhysicalMaterial({color:0xe8d2c3,roughness:.48,metalness:.01,clearcoat:.14,clearcoatRoughness:.56,sheen:.22,sheenRoughness:.72,sheenColor:new T.Color(0xffe4d6)});
+   const skinMat=new T.MeshPhysicalMaterial({color:0xe8d2c3,roughness:.47,metalness:.01,clearcoat:.14,clearcoatRoughness:.54,sheen:.24,sheenRoughness:.70,sheenColor:new T.Color(0xffe0cf),normalMap:skinMicroNormal(T),normalScale:new T.Vector2(.085,.085)});
    const bodyMat=new T.MeshPhysicalMaterial({color:0xcbd2de,roughness:.72,metalness:.02,sheen:.36,sheenRoughness:.66,sheenColor:new T.Color(0xe6eeff)});
    const hairMat=new T.MeshPhysicalMaterial({color:0x2b2d36,roughness:.44,metalness:.06,sheen:.55,sheenRoughness:.45,sheenColor:new T.Color(0x9aa8c4)});
+   applySkinSSS(T,skinMat,.26);
    applyFresnel(T,skinMat,.18,3.4);
    applyFresnel(T,bodyMat,.24,2.8);
    applyFresnel(T,hairMat,.35,2.6);
@@ -413,13 +496,17 @@
    if(axis.y>=Math.sin(spot.angle)||!spot.intensity||!spot.color.getHex())return null;
    const narrow=new T.Vector3(wide?0:1,wide?1:0,0).applyQuaternion(orientation);
    const smooth=t=>t*t*(3-2*t);
-   const blockers=[];
-   model.updateMatrixWorld(true);
-   model.traverse(o=>{
-     if(!o.castShadow||!o.isMesh)return;
-     if(o.userData.tiles)blockers.push(...o.userData.tiles);
-     else blockers.push(new T.Box3().setFromObject(o));
-   });
+   let blockers=model.userData._blockers;
+   if(!blockers){
+     blockers=[];
+     model.updateMatrixWorld(true);
+     model.traverse(o=>{
+       if(!o.castShadow||!o.isMesh)return;
+       if(o.userData.tiles)blockers.push(...o.userData.tiles);
+       else blockers.push(new T.Box3().setFromObject(o));
+     });
+     model.userData._blockers=blockers;
+   }
    const ray=new T.Ray(origin),hit=new T.Vector3();
    const samples=[];
    let flux=0,mx=0,mz=0;
@@ -918,7 +1005,7 @@
    return {render,close,region,flux,rimPower,projectFace,foreground:(j,id)=>(owners[id]||mask)[j]>127};
  }
  function buildLightRig(T,L,i,isSel){
-   const g=new T.Group();
+   const g=new T.Group(),localPickables=[];
    const sourceBeam=emitter(T,L,i,true),{spot,area,wx,wy,wz,modName,ms,col,tgtVec,orientation,tall,wide}=sourceBeam;
    const muted=mutedPreview.has(L);
    if(muted){spot.intensity=0;if(area)area.intensity=0}
@@ -927,8 +1014,8 @@
      const bounce=floorReturn(T,sourceBeam,subject,roomGroup.userData.floor,shadowBudget(rigState.lights.length,i));
      if(bounce)g.add(bounce);
    }
-   if(framed()){g.add(spot,spot.target);if(area)g.add(area);return g}
-   labelAnchors.push({i,role:L.role+(muted?'（关）':''),mod:modName,hex:L.hex,label:L.label,isSel,center:spot.position,pos:new T.Vector3(wx,wy+(isSel?.66:.32),wz)});
+   if(framed()){g.add(spot,spot.target);if(area)g.add(area);g.userData={spot,pickables:localPickables,anchor:null};return g}
+   const anchor={i,role:L.role+(muted?'（关）':''),mod:modName,hex:L.hex,label:L.label,isSel,center:spot.position,pos:new T.Vector3(wx,wy+(isSel?.66:.32),wz)};
 
    // 1. 金属灯架三脚架
    const standMat=new T.MeshStandardMaterial({color:isSel?0x9bc4f7:0x3e4d66,roughness:.4,metalness:.75});
@@ -952,16 +1039,16 @@
      const yCone=new T.Mesh(new T.ConeGeometry(.045,.12,14),yMat);
      yCone.position.y=.44;yCone.renderOrder=20;giz.add(yCone);
      const yHit=new T.Mesh(new T.CylinderGeometry(.09,.09,.48,8),new T.MeshBasicMaterial({visible:false}));
-     yHit.position.y=.28;yHit.userData={lightIdx:i,gizmo:'y'};giz.add(yHit);pickables.push(yHit);
+     yHit.position.y=.28;yHit.userData={lightIdx:i,gizmo:'y'};giz.add(yHit);localPickables.push(yHit);
      // 🔴 XZ 水平平面拖拽环（在 3D 地面自由拖方位与灯距远近）
      const xzRing=new T.Mesh(new T.TorusGeometry(.36,.013,10,36),new T.MeshBasicMaterial({color:0xff6b6b,depthTest:false}));
      xzRing.rotation.x=Math.PI/2;xzRing.renderOrder=20;giz.add(xzRing);
      const xzHit=new T.Mesh(new T.CylinderGeometry(.42,.42,.08,16),new T.MeshBasicMaterial({visible:false}));
-     xzHit.userData={lightIdx:i,gizmo:'xz'};giz.add(xzHit);pickables.push(xzHit);
+     xzHit.userData={lightIdx:i,gizmo:'xz'};giz.add(xzHit);localPickables.push(xzHit);
      g.add(giz);
      // 底座可抓拖拽盘
      const baseHit=new T.Mesh(new T.CylinderGeometry(.24,.24,.06,12),new T.MeshBasicMaterial({visible:false}));
-     baseHit.position.set(wx,.03,wz);baseHit.userData={lightIdx:i,gizmo:'xz'};g.add(baseHit);pickables.push(baseHit);
+     baseHit.position.set(wx,.03,wz);baseHit.userData={lightIdx:i,gizmo:'xz'};g.add(baseHit);localPickables.push(baseHit);
    }
 
    // 2. 实体 3D 控光附件头部（朝向受照目标）
@@ -1039,7 +1126,21 @@
    const pickSphere=new T.Mesh(new T.SphereGeometry(.34,12,10),new T.MeshBasicMaterial({visible:false}));
    pickSphere.userData={lightIdx:i};
    head.add(pickSphere);
-   pickables.push(pickSphere);
+   localPickables.push(pickSphere);
+
+   // 2.5 发光面柔和光学光晕（仅主舞台展示态生效，关灯或黑色光源时严格归零）
+   if(!muted&&col.getHex()>0){
+     const evBoost=clamp(.68+.14*clamp(L.ev||0,-3,2),.32,1.0);
+     const glowOp=clamp((L.isRgb?.56:.40)*evBoost*(isSel?1.18:.92),0,.78);
+     const glowMat=new T.SpriteMaterial({map:fixtureGlowTex(T),color:col,transparent:true,opacity:glowOp,depthWrite:false,blending:T.AdditiveBlending});
+     const glow=new T.Sprite(glowMat);
+     const glowSz=ms.shape==='octa'||ms.shape==='para'||ms.shape==='bounce'?.92:
+       ms.shape==='strip'||ms.shape==='tube'||ms.shape==='wash'?.86:
+       ms.shape==='dish'?.68:ms.shape==='fresnel'?.58:.46;
+     glow.scale.set(glowSz,glowSz,1);
+     glow.position.z=ms.shape==='fresnel'||ms.shape==='snoot'?.05:ms.shape==='wash'?.07:.03;
+     head.add(glow);
+   }
 
    // 3. 柔和物理体积光束（截顶发光面光台 + 轴向渐隐 + 视角边缘菲涅尔羽化，消除硬塑料圆锥）
    const beamLen=Math.min(2.05,head.position.distanceTo(tgtVec)*.84);
@@ -1077,6 +1178,7 @@
 
    g.add(spot,spot.target);
    if(area)g.add(area);
+   g.userData={spot,pickables:localPickables,anchor};
    return g;
  }
 
@@ -1153,20 +1255,60 @@
 
  function syncLights(){
    if(!THREE||!lightGroup)return;
+   if(syncRaf){cancelAnimationFrame(syncRaf);syncRaf=0}
    syncSubject();
    setMaterials(roomGroup,subject,hemiLight,renderer,outdoorMode?null:rigState.floorProfile,outdoorMode?null:rigState.backdrop);
    if(!outdoorMode)roomGroup.userData.guides.forEach(o=>o.visible=!framed());
-   disposeTree(lightGroup);lightGroup.clear();
-   pickables=[];labelAnchors=[];
+   if(liveCacheSubject!==subject){
+     disposeTree(lightGroup);lightGroup.clear();
+     liveRigCache=[];liveCacheSubject=subject;
+   }
    const sel=clamp(rigState.selected,0,rigState.lights.length-1);
-   rigState.lights.forEach((L,i)=>lightGroup.add(buildLightRig(THREE,L,i,i===sel)));
-   const spots=lightGroup.children.flatMap(group=>group.children.filter(o=>o.isSpotLight&&o.userData.kind));
+   const envKey=JSON.stringify([
+     outdoorMode,!!framed(),rigState.floorEnabled!==false,!!rigState.turnHead,rigState.lights.length,
+     rigState.floorProfile?.floor??null,rigState.floorProfile?.wall??null,rigState.floorProfile?.wallShift??null
+   ]);
+   const nextCache=[];
+   pickables=[];labelAnchors=[];
+   rigState.lights.forEach((L,i)=>{
+     const isSel=i===sel,muted=mutedPreview.has(L);
+     const key=envKey+'|'+JSON.stringify([
+       i,isSel,muted,shadowBudget(rigState.lights.length,i),
+       L.role,L.returnSide,L.returnMix,L.returnHeight,L.returnAngle,
+       L.dist,L.aimY,L.headYaw,L.headPitch,L.headRoll,
+       L.angle,L.height,L.ev,L.hex,L.modifier,L.soft,L.isRgb,L.label
+     ]);
+     let entry=liveRigCache[i];
+     if(entry&&entry.key===key){
+       nextCache[i]=entry;
+     }else{
+       const group=buildLightRig(THREE,L,i,isSel);
+       entry={key,group,spot:group.userData.spot,pickables:group.userData.pickables,anchor:group.userData.anchor};
+       nextCache[i]=entry;
+     }
+     if(entry.pickables.length)pickables.push(...entry.pickables);
+     if(entry.anchor)labelAnchors.push(entry.anchor);
+   });
+   for(let i=0;i<liveRigCache.length;i++){
+     const old=liveRigCache[i];
+     if(old&&old!==nextCache[i]){lightGroup.remove(old.group);disposeTree(old.group)}
+   }
+   for(let i=0;i<nextCache.length;i++){
+     const cur=nextCache[i];
+     if(cur.group.parent!==lightGroup)lightGroup.add(cur.group);
+   }
+   liveRigCache=nextCache;
+   const spots=nextCache.map(q=>q.spot).filter(s=>s&&s.userData.kind);
    if(probeLight)updateLightProbe(THREE,probeLight,outdoorMode?[]:spots);
    const profile=outdoorMode?null:deepReview.applied(true)?.reflection?.profile;
    if(profile||roomGroup.userData.receivers){
      receiverLight(roomGroup,subject,spots,profile);
    }
    renderOnce();
+ }
+ function scheduleSyncLights(){
+   if(syncRaf)return;
+   syncRaf=requestAnimationFrame(()=>{syncRaf=0;syncLights()});
  }
 
  function setOutdoor(on){
@@ -1342,7 +1484,7 @@
          drag.angle=wrapHeadAngle(drag.angle+(angle-drag.last)*180/Math.PI);
          drag.last=angle;setHeadAngle(L,'headRoll',drag.angle);
        }
-       syncLights();syncHeadControls(L);
+       scheduleSyncLights();syncHeadControls(L);
        return;
      }
      if(drag.type==='gizmo-y'){
@@ -1371,10 +1513,10 @@
        }
      }
      if(rigState.selected===0){tools.angle=L.angle;tools.height=L.height}
-     syncLights();
+     scheduleSyncLights();
      syncUiSliders(L);
    };
-   canvas.onlostpointercapture=()=>{drag=null};
+   canvas.onlostpointercapture=()=>{drag=null;if(syncRaf){cancelAnimationFrame(syncRaf);syncRaf=0;syncLights()}};
    canvas.addEventListener('wheel',e=>{
      e.preventDefault();
      if(framed())return;
