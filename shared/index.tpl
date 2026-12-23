@@ -26,7 +26,7 @@
 <nav aria-label="工作区"><div id="slider"></div></nav>
 <main><section id="studio">
 <div class="bar"><div id="modes" class="seg"></div><button id="compare" aria-label="双图对比" title="双图对比"><i data-i="flip-horizontal-2"></i><span>双图对比</span></button><div class="end"></div>
-<button id="peek" title="按住查看无标记原片" aria-label="按住查看无标记原片"><i data-i="eye"></i></button><button id="cropA" title="裁切当前图">裁切</button><button id="roi" title="拖出分析范围" aria-label="分析选区"><i data-i="scan"></i><span>选区</span></button>
+<button id="peek" title="按住查看无标记原片" aria-label="按住查看无标记原片"><i data-i="eye"></i></button><button id="cropA" title="裁切当前图">裁切</button><button id="gridSplit" title="自动识别九宫格/拼图并切分为单图">切分拼图</button><button id="roi" title="拖出分析范围" aria-label="分析选区"><i data-i="scan"></i><span>选区</span></button>
 <button id="full" aria-label="专注看图" title="专注看图"><i data-i="maximize"></i></button></div>
 <div class="imageArea"><div id="studyStatus" role="status" hidden><b id="refBadge"></b><b id="groupBadge" hidden></b><span id="refName"></span></div>
 <div id="stage"><div id="duo"><figure><figcaption id="tagA"></figcaption><canvas id="pairA"></canvas></figure><figure><figcaption class="refCaption"><span id="tagB"></span></figcaption><canvas id="pairB"></canvas></figure><div id="pairSplit" hidden tabindex="0" role="slider" aria-label="A 图原片与迁移效果分界" aria-valuemin="2" aria-valuemax="98" aria-valuenow="50"><i><svg width="20" height="12" viewBox="-10 -6 20 12"><path d="M-4 -5l-5 5 5 5M4 -5l5 5 -5 5" fill="none" stroke="#282435" stroke-width="2"/></svg></i></div></div><div id="frame"><canvas id="raw"></canvas><canvas id="display"></canvas><svg id="overlay"></svg></div></div></div>

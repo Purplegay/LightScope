@@ -337,6 +337,7 @@ function loadStudy(i,{lighting=false,swap=false}={}){
 
  for(const c of [$('raw'),screenCanvas]){c.width=photo.w;c.height=photo.h}
  $('raw').getContext('2d').putImageData(f.img,0,0);
+ if(typeof gridSplitter!=='undefined')gridSplitter.inspect(photo.image);
  const tray=$('tray');tray.replaceChildren();
  photos.forEach((f,j)=>{
    const b=btn('',()=>{if(j!==active)loadStudy(j);else showGallery()},j===active?'active':'');b.title=f.name;b.setAttribute('aria-label',f.name);
