@@ -40,6 +40,8 @@ const inspirationVault = (() => {
     bridgePort: 0,
     inboxDir: '',
     queue: null,
+    links: [],
+    selectedLinks: new Set(),
     exportScope: 'all',
     statusText: '',
     preview: null // { token, platform, title, author, sourceUrl, warning, candidates, selected: Set }
@@ -213,6 +215,7 @@ const inspirationVault = (() => {
     state.bridgePort = data.bridgePort || 0;
     state.inboxDir = data.inboxDir || '';
     state.queue = data.queue || null;
+    state.links = data.links || [];
     if (state.queue) lastQueueDone = state.queue.done || 0;
     state.loaded = true;
     updateHeaderBadge();
@@ -224,16 +227,20 @@ const inspirationVault = (() => {
   async function pollQueue() {
     if (!available() || !dialogEl?.open) return;
     try {
-      const r = await fetch(apiBase() + 'queue', { cache: 'no-store' });
+      const r = await fetch(apiBase() + 'links', { cache: 'no-store' });
       if (!r.ok) return;
       const res = await r.json();
-      if (!res.ok || !res.queue) return;
+      if (!res.ok) return;
       const prevDone = lastQueueDone;
-      state.queue = res.queue;
-      lastQueueDone = res.queue.done || 0;
+      const prevCount = state.links.length;
+      state.links = res.links || [];
+      if (res.queue) {
+        state.queue = res.queue;
+        lastQueueDone = res.queue.done || 0;
+      }
       if (lastQueueDone > prevDone) {
         await loadList();
-      } else if (state.showAuto) {
+      } else if (state.showAuto || state.links.length !== prevCount) {
         render();
       }
     } catch {}
@@ -257,23 +264,68 @@ const inspirationVault = (() => {
     state.busy = true;
     render();
     try {
-      const r = await fetch(apiBase() + 'auto-collect', {
+      const r = await fetch(apiBase() + 'stage-links', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, collection })
       });
       const res = await r.json();
-      if (!r.ok || !res.ok) throw Error(res.error || '加入队列失败');
+      if (!r.ok || !res.ok) throw Error(res.error || '提取链接失败');
+      state.links = res.links || state.links;
       state.queue = res.queue || state.queue;
       if (txtEl) txtEl.value = '';
-      toast(`已加入自动收藏队列：新增 ${res.queued} 条，跳过重复 ${res.skipped} 条`);
+      toast(`已提取 ${res.added} 条新链接到列表（跳过重复 ${res.skipped} 条）`);
       render();
     } catch (e) {
-      toast('入队失败：' + e.message);
+      toast('提取失败：' + e.message);
     } finally {
       state.busy = false;
       render();
     }
+  }
+
+  async function parseLinks(payload) {
+    try {
+      const r = await fetch(apiBase() + 'parse-links', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      if (!r.ok || !res.ok) throw Error(res.error || '启动解析失败');
+      state.links = res.links || state.links;
+      state.queue = res.queue || state.queue;
+      toast(`已加入解析队列：${res.queued} 条，正在逐条解析…`);
+      render();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function removeLinks(payload) {
+    try {
+      const r = await fetch(apiBase() + 'remove-links', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const res = await r.json();
+      if (res.ok) {
+        state.links = res.links || [];
+        const alive = new Set(state.links.map(x => x.id));
+        state.selectedLinks = new Set([...state.selectedLinks].filter(id => alive.has(id)));
+        render();
+      }
+    } catch (e) { toast(e.message); }
+  }
+
+  async function previewLinkById(id) {
+    const item = state.links.find(x => x.id === id);
+    if (!item?.url) return;
+    const inp = dialogEl.querySelector('#vaultUrlInput');
+    if (inp) inp.value = item.url;
+    state.showAuto = false;
+    await ingestUrl();
   }
 
   async function queueAction(action) {
@@ -832,34 +884,63 @@ const inspirationVault = (() => {
     ` : '';
 
     const q = state.queue;
+    const pendingLinksCount = state.links.filter(x => x.status === 'pending' || x.status === 'failed').length;
+    const activeLinksCount = state.links.filter(x => x.status === 'queued' || x.status === 'parsing').length;
+    const statusLabel = s => ({ pending: '待解析', queued: '排队中', parsing: '解析中…', done: '已收录', skipped: '已存在', failed: '失败' }[s] || s);
     const autoPanel = state.showAuto ? `
       <div class="v-cookie-box v-auto-box">
         <div class="v-cookie-head">
-          <b>群聊自动收藏 & 离线批量队列</b>
+          <b>待解析链接列表（先提取排入列表，再逐条或批量解析）</b>
           <span>
-            ${state.bridgePort ? `<i class="v-dot on"></i> 本机接收桥已就绪 <code>http://127.0.0.1:${state.bridgePort}</code>（搭配小红书群聊扩展/油猴脚本自动收集）` : '<i class="v-dot"></i> 本机接收桥未监听（可能端口 47892 被占用）'}
-            ${state.inboxDir ? ` · 离线投递目录：<code>${esc(state.inboxDir)}</code>（放入 .txt 链接清单自动入库）` : ''}
+            ${state.bridgePort ? `<i class="v-dot on"></i> 本机接收桥 <code>127.0.0.1:${state.bridgePort}</code> 已就绪` : '<i class="v-dot"></i> 本机接收桥未监听'}
+            ${state.inboxDir ? ` · 离线投递目录：<code>${esc(state.inboxDir)}</code>` : ''}
           </span>
         </div>
         <div class="v-batch-row">
-          <textarea id="vaultBatchText" rows="3" placeholder="可一次性粘贴多条小红书 / B站 / 抖音分享链接或整段聊天记录，自动按 note_id 去重并限速排队收藏…"></textarea>
+          <textarea id="vaultBatchText" rows="2" placeholder="粘贴多条小红书 / B站 / 抖音分享链接或整段聊天记录，先提取排到下方列表，再挑需要解析的链接…"></textarea>
           <div class="v-batch-side">
             <input id="vaultBatchCol" type="text" list="vaultColList" placeholder="归入合集（如：学习群）" value="${esc(state.filterType === 'collection' ? state.filterValue : '学习群')}">
             <datalist id="vaultColList">${state.collections.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
-            <button type="button" class="main" data-vact="batchAuto" ${state.busy ? 'disabled' : ''}>排队自动收藏</button>
+            <button type="button" class="main" data-vact="batchAuto" ${state.busy ? 'disabled' : ''}>提取链接到列表</button>
           </div>
         </div>
-        ${q ? `
-          <div class="v-q-bar">
-            <span>排队 <b>${q.pending}</b> · ${q.active ? `正在解析：${esc(q.active.title || q.active.url)}` : '空闲'} · 已收录 <b>${q.done}</b> · 跳过重复 <b>${q.skipped}</b> · 失败 <b>${q.failed}</b></span>
-            <div class="v-q-ops">
-              ${q.failed ? '<button type="button" data-vact="qRetry">重试失败项</button>' : ''}
-              ${q.logs?.length ? '<button type="button" data-vact="qClear">清空日志</button>' : ''}
-              <button type="button" data-vact="toggleAuto">收起</button>
-            </div>
+        <div class="v-q-bar">
+          <span>列表共 <b>${state.links.length}</b> 条 · 待解析 <b>${pendingLinksCount}</b> · 进行中 <b>${activeLinksCount}</b> · 已选 <b>${state.selectedLinks.size}</b></span>
+          <div class="v-q-ops">
+            <button type="button" data-vact="lnkAll">全选待解析</button>
+            <button type="button" data-vact="lnkNone">取消选择</button>
+            <button type="button" class="main" data-vact="lnkParseSel" ${state.selectedLinks.size ? '' : 'disabled'}>解析已选 (${state.selectedLinks.size})</button>
+            <button type="button" data-vact="lnkParseAll" ${pendingLinksCount ? '' : 'disabled'}>全部解析 (${pendingLinksCount})</button>
+            <button type="button" data-vact="lnkClearDone">清空已收录</button>
+            <button type="button" data-vact="toggleAuto">收起</button>
           </div>
-          ${q.logs?.length ? `<div class="v-q-logs">${q.logs.slice(0, 8).map(l => `<div class="v-q-log s-${esc(l.status)}"><b>${l.status === 'done' ? '✓' : l.status === 'skipped' ? '↷' : '✕'}</b><span>${esc(l.title || l.url)}</span>${l.collection ? `<em>${esc(l.collection)}</em>` : ''}<small>${esc(l.message)}</small></div>`).join('')}</div>` : ''}
-        ` : ''}
+        </div>
+        ${state.links.length ? `
+          <div class="v-link-list">
+            ${state.links.map(l => {
+              const checked = state.selectedLinks.has(l.id);
+              const busyItem = l.status === 'queued' || l.status === 'parsing';
+              return `
+                <div class="v-link-row st-${esc(l.status)}">
+                  <input type="checkbox" data-vact="lnkToggle" data-val="${esc(l.id)}" ${checked ? 'checked' : ''}>
+                  <span class="v-lnk-st">${esc(statusLabel(l.status))}</span>
+                  <div class="v-lnk-info">
+                    <div class="v-lnk-title">
+                      <b>${esc(l.title || l.url)}</b>
+                      ${l.collection ? `<em>${esc(l.collection)}</em>` : ''}
+                      ${l.author ? `<small>@${esc(l.author)}</small>` : ''}
+                    </div>
+                    <div class="v-lnk-url"><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.url)}</a> · <span>${esc(l.message || '')}</span></div>
+                  </div>
+                  <div class="v-lnk-ops">
+                    <button type="button" class="main" data-vact="lnkParseOne" data-val="${esc(l.id)}" ${busyItem ? 'disabled' : ''}>${l.status === 'failed' ? '重试' : '解析'}</button>
+                    <button type="button" data-vact="lnkPreviewOne" data-val="${esc(l.id)}" ${busyItem ? 'disabled' : ''}>选图</button>
+                    <button type="button" class="danger" data-vact="lnkDelOne" data-val="${esc(l.id)}" title="从列表移除">×</button>
+                  </div>
+                </div>`;
+            }).join('')}
+          </div>
+        ` : '<div class="v-empty-mini" style="margin-top:8px">暂无待解析链接。在小红书群聊点「提取到列表」或在上方粘贴链接即可排入这里。</div>'}
       </div>
     ` : '';
 
@@ -894,7 +975,7 @@ const inspirationVault = (() => {
           <button type="button" class="main" data-vact="ingestUrl" ${state.busy ? 'disabled' : ''}>${state.busy ? '解析中…' : '解析选图'}</button>
           <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
           <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
-          <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${q && (q.pending || q.active) ? `<i class="v-dot on"></i> 队列 (${q.pending + (q.active ? 1 : 0)})` : '群聊自动收'}</button>
+          <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${activeLinksCount ? `<i class="v-dot on"></i> 解析中 (${activeLinksCount})` : pendingLinksCount ? `<i class="v-dot on"></i> 链接列表 (${pendingLinksCount})` : `链接列表 (${state.links.length})`}</button>
           <button type="button" class="v-ck-btn${state.showTransfer ? ' active' : ''}" data-vact="toggleTransfer">跨端导出/导入</button>
           <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
         </div>
@@ -947,6 +1028,21 @@ const inspirationVault = (() => {
       else if (act === 'toggleAuto') { state.showAuto = !state.showAuto; state.showCookies = false; state.showTransfer = false; render(); if (state.showAuto) pollQueue(); }
       else if (act === 'toggleTransfer') { state.showTransfer = !state.showTransfer; state.showCookies = false; state.showAuto = false; render(); }
       else if (act === 'batchAuto') submitBatchAuto();
+      else if (act === 'lnkToggle') {
+        if (state.selectedLinks.has(val)) state.selectedLinks.delete(val); else state.selectedLinks.add(val);
+        render();
+      }
+      else if (act === 'lnkAll') {
+        state.selectedLinks = new Set(state.links.filter(x => x.status === 'pending' || x.status === 'failed').map(x => x.id));
+        render();
+      }
+      else if (act === 'lnkNone') { state.selectedLinks = new Set(); render(); }
+      else if (act === 'lnkParseSel') parseLinks({ ids: [...state.selectedLinks] });
+      else if (act === 'lnkParseAll') parseLinks({ allPending: true });
+      else if (act === 'lnkParseOne') parseLinks({ ids: [val] });
+      else if (act === 'lnkPreviewOne') previewLinkById(val);
+      else if (act === 'lnkDelOne') removeLinks({ id: val });
+      else if (act === 'lnkClearDone') removeLinks({ clearDone: true });
       else if (act === 'qRetry') queueAction('retry-failed');
       else if (act === 'qClear') queueAction('clear-logs');
       else if (act === 'expBackup') exportVault('backup');

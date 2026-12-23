@@ -147,10 +147,10 @@
     if (!list.length) { setNote(onlyUnsent ? '暂无新笔记' : '未识别到笔记卡片，可点开群聊或上下滚动'); return; }
     const col = detectGroupName();
     try {
-      const res = await gmReq('POST', '/auto-collect', { collection: col, items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover })), cookie: document.cookie });
+      const res = await gmReq('POST', '/stage-links', { collection: col, items: list.map(({ url, title, author, cover }) => ({ url, title, author, cover })), cookie: document.cookie, autoParse: false });
       connected = true;
       for (const it of list) sentKeys.add(it.k);
-      setNote(`已入队 ${res.queued} 条，跳过重复 ${res.skipped} 条（合集：${col}）`);
+      setNote(`已提取 ${res.added ?? res.queued} 条到待解析列表，跳过重复 ${res.skipped} 条（合集：${col}）`);
     } catch (e) { connected = false; setNote(e.message); }
     updateUi();
   }
@@ -159,7 +159,7 @@
   window.addEventListener('DOMContentLoaded', () => {
     const box = document.createElement('div');
     box.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;background:#101724;color:#eaf2ff;border:1px solid #2a3b58;border-radius:12px;padding:10px 12px;font:12.5px/1.45 -apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.45);width:266px';
-    box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>★ LightScope 群聊收藏</strong><span id="ls-dot">检测中…</span></div><div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px"></div><div style="display:flex;gap:6px"><button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px;font-weight:600;cursor:pointer">同步本群</button><button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动监听：关</button></div><div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5"></div>`;
+    box.innerHTML = `<div style="display:flex;justify-content:space-between;margin-bottom:6px"><strong>★ LightScope 群聊收藏</strong><span id="ls-dot">检测中…</span></div><div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px"></div><div style="display:flex;gap:6px"><button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px;font-weight:600;cursor:pointer">提取到列表</button><button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动提取：关</button></div><div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5"></div>`;
     document.body.appendChild(box);
     dotEl = box.querySelector('#ls-dot'); infoEl = box.querySelector('#ls-info'); msgEl = box.querySelector('#ls-msg'); autoBtn = box.querySelector('#ls-auto');
     box.querySelector('#ls-sync').onclick = () => pushNotes(false);

@@ -57,8 +57,8 @@
       const url = token
         ? `https://www.xiaohongshu.com/explore/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_chat`
         : `https://www.xiaohongshu.com/explore/${id}`;
-      // 如果既没有 xsec_token 也没有标题和封面，跳过（大概率是残缺引用）
-      if (token || cover || title) {
+      // 必须有 xsec_token 或真实封面图，杜绝无 token 裸 ID 触发小红书「你访问的页面不见了」
+      if (token || cover) {
         out.push({
           id: id.toLowerCase(),
           url,

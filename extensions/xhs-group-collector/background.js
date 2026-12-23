@@ -34,14 +34,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       if (msg.type === 'collect') {
         const cookie = await readXhsCookieHeader();
-        const r = await fetch(`${BRIDGE}/auto-collect`, {
+        const r = await fetch(`${BRIDGE}/stage-links`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             collection: msg.collection || '小红书群聊',
             items: msg.items || [],
             cookie,
-            saveCookie: !!cookie
+            saveCookie: !!cookie,
+            autoParse: !!msg.autoParse
           })
         });
         const data = await r.json();

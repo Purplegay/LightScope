@@ -247,6 +247,11 @@ sealed class Share:IDisposable {
                     await WriteJsonAsync(stream,st,body,timeout.Token);
                     return;
                 }
+                if(method=="GET"&&sub=="links"){
+                    var (st,body)=await vault.ListLinksAsync(timeout.Token);
+                    await WriteJsonAsync(stream,st,body,timeout.Token);
+                    return;
+                }
                 if(method=="GET"&&sub.StartsWith("media/",StringComparison.Ordinal)){
                     string? mf=vault.ResolveMediaFile(sub["media/".Length..]);
                     if(mf!=null){
@@ -308,6 +313,9 @@ sealed class Share:IDisposable {
                             "ingest-url"=>await vault.IngestUrlAsync(reqBody,timeout.Token),
                             "ingest-local"=>await vault.IngestLocalAsync(reqBody,timeout.Token),
                             "auto-collect"=>await vault.AutoCollectAsync(reqBody,timeout.Token),
+                            "stage-links"=>await vault.StageLinksAsync(reqBody,timeout.Token),
+                            "parse-links"=>await vault.ParseLinksAsync(reqBody,timeout.Token),
+                            "remove-links"=>await vault.RemoveLinksAsync(reqBody,timeout.Token),
                             "queue-action"=>await vault.QueueActionAsync(reqBody),
                             "import-zip"=>await vault.ImportZipAsync(reqBody,timeout.Token),
                             "update-analysis"=>await vault.UpdateAnalysisAsync(reqBody,timeout.Token),

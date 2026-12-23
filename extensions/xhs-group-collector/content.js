@@ -181,7 +181,7 @@
     if (res.ok) {
       connected = true;
       for (const it of list) sentKeys.add(it.k);
-      setNote(`已入队 ${res.data.queued} 条，跳过重复 ${res.data.skipped} 条（合集：${group}）`);
+      setNote(`已提取 ${res.data.added ?? res.data.queued} 条到待解析列表，跳过重复 ${res.data.skipped} 条（合集：${group}）`);
     } else {
       connected = false;
       setNote('推送失败：' + (res.error || '请确认 LightScope.exe 正在运行'));
@@ -205,8 +205,8 @@
     </div>
     <div id="ls-info" style="font-size:11.5px;color:#9fb6d4;margin-bottom:8px">当前群：识别中 · 已发现 0 条笔记</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
-      <button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px 8px;font-weight:600;cursor:pointer">同步本群</button>
-      <button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动监听：关</button>
+      <button id="ls-sync" style="flex:1;background:#3a8dff;color:#061224;border:0;border-radius:7px;padding:6px 8px;font-weight:600;cursor:pointer">提取到列表</button>
+      <button id="ls-auto" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer">自动提取：关</button>
       <button id="ls-ck" style="background:#1c2940;color:#d6e6fb;border:1px solid #304568;border-radius:7px;padding:6px 8px;cursor:pointer" title="同步完整小红书登录态到本机 LightScope">同步Cookie</button>
     </div>
     <div id="ls-msg" style="margin-top:6px;font-size:11px;color:#8fa6c5;word-break:break-all"></div>
@@ -226,7 +226,7 @@
     }
     if (infoEl) infoEl.textContent = `当前：${detectGroupName()} · 已发现 ${discovered.size} 条笔记`;
     if (autoBtn) {
-      autoBtn.textContent = autoWatch ? '自动监听：开' : '自动监听：关';
+      autoBtn.textContent = autoWatch ? '自动提取：开' : '自动提取：关';
       autoBtn.style.borderColor = autoWatch ? '#5ad497' : '#304568';
     }
   }

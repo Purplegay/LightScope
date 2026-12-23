@@ -116,6 +116,7 @@ sealed partial class VaultHost : IDisposable {
             data["bridgePort"] = BridgePortActive;
             data["inboxDir"] = inboxDir;
             data["queue"] = BuildQueueSnapshot();
+            data["links"] = LoadLinksUnsafe();
             return (200, Encoding.UTF8.GetBytes(data.ToJsonString()));
         } finally { gate.Release(); }
     }

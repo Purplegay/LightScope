@@ -22,6 +22,7 @@ sealed partial class VaultHost {
 
     sealed class CollectTask {
         public string Id { get; init; } = NewId();
+        public string LinkId { get; init; } = "";
         public string Url { get; init; } = "";
         public string Key { get; init; } = "";
         public string Collection { get; init; } = "";
@@ -147,6 +148,259 @@ sealed partial class VaultHost {
                 }).ToArray())
             };
         }
+    }
+
+    string LinksPath => Path.Combine(rootDir, "links.json");
+
+    JsonArray LoadLinksUnsafe() {
+        if (File.Exists(LinksPath)) {
+            try {
+                var arr = JsonNode.Parse(File.ReadAllText(LinksPath, Encoding.UTF8))?.AsArray();
+                if (arr != null) return arr;
+            } catch { }
+        }
+        return new JsonArray();
+    }
+
+    void SaveLinksUnsafe(JsonArray links) {
+        string tmp = LinksPath + ".tmp";
+        File.WriteAllText(tmp, links.ToJsonString(jsonOpts), Encoding.UTF8);
+        File.Move(tmp, LinksPath, true);
+    }
+
+    async Task UpdateLinkStatusAsync(string linkId, string status, string message, int added = 0, string? title = null, string? author = null, CancellationToken ct = default) {
+        if (string.IsNullOrEmpty(linkId)) return;
+        await gate.WaitAsync(ct);
+        try {
+            var links = LoadLinksUnsafe();
+            foreach (var n in links) {
+                var o = n?.AsObject();
+                if (o != null && o["id"]?.GetValue<string>() == linkId) {
+                    o["status"] = status;
+                    o["message"] = message;
+                    if (added > 0) o["added"] = added;
+                    if (!string.IsNullOrWhiteSpace(title)) o["title"] = title;
+                    if (!string.IsNullOrWhiteSpace(author)) o["author"] = author;
+                    o["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    SaveLinksUnsafe(links);
+                    return;
+                }
+            }
+        } finally { gate.Release(); }
+    }
+
+    public async Task<(int status, byte[] body)> ListLinksAsync(CancellationToken ct) {
+        await gate.WaitAsync(ct);
+        try {
+            var links = LoadLinksUnsafe();
+            return (200, Encoding.UTF8.GetBytes(new JsonObject {
+                ["ok"] = true,
+                ["links"] = links,
+                ["queue"] = BuildQueueSnapshot()
+            }.ToJsonString()));
+        } finally { gate.Release(); }
+    }
+
+    public async Task<(int status, byte[] body)> StageLinksAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        string defaultCollection = (req["collection"]?.GetValue<string>() ?? "").Trim();
+        string reqCookie = NormalizeCookieHeader(req["cookie"]?.GetValue<string>() ?? "");
+        bool saveCookie = req["saveCookie"]?.GetValue<bool>() == true;
+        bool autoParse = req["autoParse"]?.GetValue<bool>() == true;
+
+        var incoming = new List<(string url, string key, string title, string author, string col, string cover)>();
+        if (req["items"] is JsonArray arr && arr.Count > 0) {
+            foreach (var n in arr) {
+                var o = n?.AsObject();
+                if (o == null) continue;
+                string rawUrl = (o["url"]?.GetValue<string>() ?? "").Trim();
+                var urls = ExtractUrlsFromText(rawUrl);
+                if (urls.Count == 0) continue;
+                string url = urls[0];
+                incoming.Add((
+                    url, CanonicalKey(url),
+                    (o["title"]?.GetValue<string>() ?? "").Trim(),
+                    (o["author"]?.GetValue<string>() ?? "").Trim(),
+                    (o["collection"]?.GetValue<string>() ?? defaultCollection).Trim(),
+                    (o["cover"]?.GetValue<string>() ?? "").Trim()
+                ));
+            }
+        }
+        string rawText = (req["text"]?.GetValue<string>() ?? req["url"]?.GetValue<string>() ?? "").Trim();
+        if (!string.IsNullOrEmpty(rawText)) {
+            foreach (var url in ExtractUrlsFromText(rawText))
+                incoming.Add((url, CanonicalKey(url), "", "", defaultCollection, ""));
+        }
+        if (incoming.Count == 0) return Err(400, "未识别到有效的分享链接");
+
+        int added = 0, skipped = 0;
+        var addedIds = new List<string>();
+        JsonArray linksSnapshot;
+        await gate.WaitAsync(ct);
+        try {
+            var vault = LoadVaultUnsafe();
+            var existingVaultKeys = CollectExistingKeysUnsafe(vault);
+            if (!string.IsNullOrEmpty(defaultCollection)) {
+                EnsureCollectionUnsafe(vault, defaultCollection);
+                SaveVaultUnsafe(vault);
+            }
+            if (saveCookie && !string.IsNullOrEmpty(reqCookie)) {
+                var cookies = LoadCookiesUnsafe();
+                cookies["xhs"] = reqCookie;
+                SaveCookiesUnsafe(cookies);
+            }
+            var links = LoadLinksUnsafe();
+            var existingLinkKeys = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in links) {
+                var o = n?.AsObject();
+                string k = o?["key"]?.GetValue<string>() ?? "";
+                if (!string.IsNullOrEmpty(k)) existingLinkKeys[k] = o!;
+            }
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var batchSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in incoming) {
+                if (!batchSeen.Add(it.key)) { skipped++; continue; }
+                if (existingLinkKeys.TryGetValue(it.key, out var prev)) {
+                    // 若新链接带 xsec_token 或更完整标题/封面，顺手更新已有待解析条目
+                    string oldUrl = prev["url"]?.GetValue<string>() ?? "";
+                    if (!oldUrl.Contains("xsec_token") && it.url.Contains("xsec_token")) prev["url"] = it.url;
+                    if (string.IsNullOrWhiteSpace(prev["title"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.title)) prev["title"] = it.title;
+                    if (string.IsNullOrWhiteSpace(prev["author"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.author)) prev["author"] = it.author;
+                    if (string.IsNullOrWhiteSpace(prev["cover"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(it.cover)) prev["cover"] = it.cover;
+                    skipped++;
+                    continue;
+                }
+                bool alreadyInVault = existingVaultKeys.Contains(it.key);
+                string lid = "l_" + NewId();
+                var entry = new JsonObject {
+                    ["id"] = lid,
+                    ["key"] = it.key,
+                    ["url"] = it.url,
+                    ["platform"] = DetectPlatform(it.url),
+                    ["title"] = it.title,
+                    ["author"] = it.author,
+                    ["collection"] = it.col,
+                    ["cover"] = it.cover,
+                    ["status"] = alreadyInVault ? "skipped" : "pending",
+                    ["message"] = alreadyInVault ? "收藏夹中已存在" : "待解析",
+                    ["added"] = 0,
+                    ["createdAt"] = now,
+                    ["updatedAt"] = now
+                };
+                links.Insert(0, entry);
+                existingLinkKeys[it.key] = entry;
+                if (alreadyInVault) skipped++;
+                else { added++; addedIds.Add(lid); }
+            }
+            SaveLinksUnsafe(links);
+            linksSnapshot = links.DeepClone().AsArray();
+        } finally { gate.Release(); }
+
+        if (autoParse && addedIds.Count > 0) {
+            var parseReq = new JsonObject { ["ids"] = new JsonArray(addedIds.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()) };
+            await ParseLinksAsync(Encoding.UTF8.GetBytes(parseReq.ToJsonString()), ct);
+        }
+
+        return (200, Encoding.UTF8.GetBytes(new JsonObject {
+            ["ok"] = true,
+            ["added"] = added,
+            ["skipped"] = skipped,
+            ["queued"] = added,
+            ["links"] = linksSnapshot,
+            ["queue"] = BuildQueueSnapshot()
+        }.ToJsonString()));
+    }
+
+    public async Task<(int status, byte[] body)> ParseLinksAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        bool allPending = req["allPending"]?.GetValue<bool>() == true;
+        var idSet = req["ids"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
+
+        var toQueue = new List<CollectTask>();
+        JsonArray linksSnapshot;
+        await gate.WaitAsync(ct);
+        try {
+            var links = LoadLinksUnsafe();
+            foreach (var n in links) {
+                var o = n?.AsObject();
+                if (o == null) continue;
+                string lid = o["id"]?.GetValue<string>() ?? "";
+                string st = o["status"]?.GetValue<string>() ?? "pending";
+                bool match = allPending ? (st is "pending" or "failed") : idSet.Contains(lid);
+                if (!match) continue;
+                string url = o["url"]?.GetValue<string>() ?? "";
+                string key = o["key"]?.GetValue<string>() ?? CanonicalKey(url);
+                string cover = o["cover"]?.GetValue<string>() ?? "";
+                var fbImgs = new List<string>();
+                if (cover.StartsWith("http", StringComparison.OrdinalIgnoreCase)) fbImgs.Add(cover);
+                o["status"] = "queued";
+                o["message"] = "排队等待解析…";
+                o["updatedAt"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                toQueue.Add(new CollectTask {
+                    LinkId = lid,
+                    Url = url,
+                    Key = key,
+                    Collection = o["collection"]?.GetValue<string>() ?? "",
+                    FallbackTitle = o["title"]?.GetValue<string>() ?? "",
+                    FallbackAuthor = o["author"]?.GetValue<string>() ?? "",
+                    FallbackImages = fbImgs
+                });
+            }
+            SaveLinksUnsafe(links);
+            linksSnapshot = links.DeepClone().AsArray();
+        } finally { gate.Release(); }
+
+        int queued = 0;
+        lock (queueLock) {
+            foreach (var t in toQueue) {
+                if (pendingKeys.Add(t.Key)) {
+                    collectQueue.Enqueue(t);
+                    queueSignal.Release();
+                    queued++;
+                }
+            }
+        }
+        return (200, Encoding.UTF8.GetBytes(new JsonObject {
+            ["ok"] = true,
+            ["queued"] = queued,
+            ["links"] = linksSnapshot,
+            ["queue"] = BuildQueueSnapshot()
+        }.ToJsonString()));
+    }
+
+    public async Task<(int status, byte[] body)> RemoveLinksAsync(byte[] reqBody, CancellationToken ct) {
+        var req = JsonNode.Parse(reqBody)?.AsObject();
+        if (req == null) return Err(400, "无效的 JSON 请求");
+        bool clearDone = req["clearDone"]?.GetValue<bool>() == true;
+        bool clearAll = req["clearAll"]?.GetValue<bool>() == true;
+        var idSet = req["ids"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(x => !string.IsNullOrEmpty(x)).ToHashSet() ?? new HashSet<string>();
+        string singleId = req["id"]?.GetValue<string>() ?? "";
+        if (!string.IsNullOrEmpty(singleId)) idSet.Add(singleId);
+
+        JsonArray next;
+        await gate.WaitAsync(ct);
+        try {
+            var links = LoadLinksUnsafe();
+            next = new JsonArray();
+            foreach (var n in links) {
+                var o = n?.AsObject();
+                if (o == null) continue;
+                string lid = o["id"]?.GetValue<string>() ?? "";
+                string st = o["status"]?.GetValue<string>() ?? "";
+                if (clearAll) continue;
+                if (clearDone && st is "done" or "skipped") continue;
+                if (idSet.Contains(lid)) continue;
+                next.Add(o.DeepClone());
+            }
+            SaveLinksUnsafe(next);
+        } finally { gate.Release(); }
+
+        return (200, Encoding.UTF8.GetBytes(new JsonObject {
+            ["ok"] = true,
+            ["links"] = next
+        }.ToJsonString()));
     }
 
     public Task<(int status, byte[] body)> QueueStatusAsync() =>
@@ -294,6 +548,7 @@ sealed partial class VaultHost {
             } catch (OperationCanceledException) { break; }
             if (!collectQueue.TryDequeue(out var task)) continue;
             lock (queueLock) activeTask = task;
+            await UpdateLinkStatusAsync(task.LinkId, "parsing", "正在解析并下载图片…", 0, null, null, ct);
             try {
                 await ProcessCollectTaskAsync(task, ct);
             } catch (OperationCanceledException) {
@@ -303,6 +558,7 @@ sealed partial class VaultHost {
                     failedTasks.Add(task);
                     totalFailed++;
                 }
+                await UpdateLinkStatusAsync(task.LinkId, "failed", e.Message, 0, null, null, CancellationToken.None);
                 AppendLog(new QueueLogEntry {
                     Url = task.Url, Title = string.IsNullOrEmpty(task.FallbackTitle) ? task.Url : task.FallbackTitle,
                     Collection = task.Collection, Status = "failed", Message = e.Message,
@@ -328,6 +584,7 @@ sealed partial class VaultHost {
             var vault = LoadVaultUnsafe();
             if (CollectExistingKeysUnsafe(vault).Contains(task.Key)) {
                 lock (queueLock) totalSkipped++;
+                await UpdateLinkStatusAsync(task.LinkId, "skipped", "收藏夹中已存在", 0, null, null, CancellationToken.None);
                 AppendLog(new QueueLogEntry {
                     Url = task.Url, Title = string.IsNullOrEmpty(task.FallbackTitle) ? task.Key : task.FallbackTitle,
                     Collection = task.Collection, Status = "skipped", Message = "已存在，跳过",
@@ -414,6 +671,7 @@ sealed partial class VaultHost {
         } finally { gate.Release(); }
 
         lock (queueLock) totalDone++;
+        await UpdateLinkStatusAsync(task.LinkId, "done", $"已收录 {savedItems.Count} 张", savedItems.Count, title, author, CancellationToken.None);
         AppendLog(new QueueLogEntry {
             Url = post.SourceUrl, Title = title, Collection = task.Collection,
             Status = "done", Message = $"已收录 {savedItems.Count} 张",
@@ -546,6 +804,11 @@ sealed partial class VaultHost {
                     int r = await stream.ReadAsync(reqBody.AsMemory(have, cl - have), timeout.Token);
                     if (r == 0) break;
                     have += r;
+                }
+                if (reqPath == "/api/vault/stage-links") {
+                    var (st, body) = await StageLinksAsync(reqBody, timeout.Token);
+                    await WriteBridgeJsonAsync(stream, st, body, allowOrigin, timeout.Token);
+                    return;
                 }
                 if (reqPath == "/api/vault/auto-collect") {
                     var (st, body) = await AutoCollectAsync(reqBody, timeout.Token);
