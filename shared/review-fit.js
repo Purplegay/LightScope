@@ -649,7 +649,7 @@ const reviewFit=(()=>{
        colors.assess(plan,result,image);
      }
      if(light)result.hint+='，分区证据 '+hints.map(h=>h.role+h.angle+'° '+lightColorMeta(h.linRgb).hex).join('、');
-     const unsupportedWash=limitWash&&washes(plan)>Math.max(washes(initial),backdrop.lights.length);
+     const unsupportedWash=limitWash&&washes(plan)>Math.max(washes(initial),backdrop.lights.length+(backdrop.ambient?.length||0));
      return {image,plan,unsupportedWash,reflect:on,globalError,zoneError,readings,localErrorsByArea,covered:coverage(plan,hints),...result};
    };
    const starting=structuredClone(initial);
@@ -694,6 +694,11 @@ const reviewFit=(()=>{
          continuedFrom:best.error,detailFit:prior.modelFit.detailFit,accepted:0};
      }else{
        const seeds=lightingSearch.families(starting,choices,locked,reflect);
+       if(!locked&&backdrop?.ambient?.length&&!starting.some(l=>l.role==='背景')){
+         const bgSeeds=backdrop.ambient.map(c=>({...lightColorMeta(c.linRgb),role:'背景',layer:'背景',angle:c.angle,
+           height:c.height||24,ev:0,modifier:'洗墙灯',spread:modifierSpec('洗墙灯').spread,note:c.note||'3D 物理引擎实测背景洗墙灯候选'}));
+         seeds.push({name:'3D 实测 · 加背景洗墙灯',plan:[...starting,...bgSeeds],on:reflect});
+       }
        if(meter&&!sharedReturn){
          const key=starting[0];
          const aim={...key,aimY:1.56,headPitch:0,headYaw:0};

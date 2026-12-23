@@ -838,10 +838,21 @@ function studyBackdrop(p,rect,seg=null,grid=null){
      return edge.length>=5&&edge.filter(match).length>=edge.length*.45;
    });
    const angle=side?136:-136;
+   const peaks=samples.map(c=>c.peak).sort((a,b)=>a-b);
+   const loPeak=peaks[Math.floor(peaks.length*.15)]||0,hiPeak=peaks[Math.floor(peaks.length*.92)]||0;
+   const glowingWash=meta.isRgb&&meta.sat>=.22&&hiPeak>=225&&hiPeak-loPeak>=70;
    if(broad&&meta.sat>=.13&&Math.max(...base)>=48){
-     wall[side]=rgb;
-     if(meta.isRgb&&!ambient.some(c=>colorAngleDeg(c.linRgb,rgb)<18))
-       ambient.push({angle,height:22,role:'背景',linRgb:rgb,hue:meta.hue,note:'大面积背景色，均匀洗墙光仍有可能。'});
+     if(glowingWash){
+       const bright=samples.filter(c=>c.peak>=Math.max(200,hiPeak-25));
+       const bRgb=bright.length?[0,1,2].map(k=>bright.reduce((s,c)=>s+lin[c.rgb[k]],0)/bright.length):rgb;
+       const bm=lightColorMeta(bRgb);
+       lights.push(matchSkinReturn({angle,height:26,role:'背景',linRgb:bRgb,energy:Math.hypot(...bRgb),hue:bm.hue,
+         note:(side?'右':'左')+'侧背景高亮发光（'+hiPeak+'）且有明显光衰梯度，判定为独立背景透光/洗墙灯。'},returns));
+     }else{
+       wall[side]=rgb;
+       if(meta.isRgb&&!ambient.some(c=>colorAngleDeg(c.linRgb,rgb)<18))
+         ambient.push({angle,height:22,role:'背景',linRgb:rgb,hue:meta.hue,note:'大面积背景色，均匀洗墙光仍有可能。'});
+     }
    }
    const possible=cues.find(c=>Number(c.angle>0)===side);
    const label=side?'右':'左';
