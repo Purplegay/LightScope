@@ -105,9 +105,9 @@ const gridSplitter=(()=>{
      const ratio=bestEdge/Math.max(2.5,med);
      let isStep=false;
      if(singleAxis){
-       // 单轴无缝拼图（如 1×2 / 2×1）：必须全幅贯通（>=92% 无主体跨越）且为 1–2px 像素级尖峰，防止普通照片的窗框、地平线、桌面被腰斩
+       // 单轴无缝拼图（仅用于 1×3 / 3×1 两条精确等分线；1×2 / 2×1 仅认纯色缝隙）
        const sideMax=Math.max(bestPos>=4?edge[bestPos-3]:0,bestPos+3<len?edge[bestPos+3]:0);
-       isStep=bestEdge>=28&&cov[bestPos]>=.92&&ratio>=3.8&&bestEdge>=Math.max(6,sideMax)*2.5;
+       isStep=bestEdge>=22&&cov[bestPos]>=.58&&ratio>=1.95&&bestEdge>=Math.max(6,sideMax)*1.6;
      }else{
        isStep=bestEdge>=16&&cov[bestPos]>=.52&&ratio>=2.2;
      }
@@ -237,7 +237,7 @@ const gridSplitter=(()=>{
      // Only auto-split 1x2 / 2x1 when an actual neutral white/black gutter seam is present; 1x3 / 3x1 and multi-axis grids still support seamless splits.
      const seamOnly=(cols>1?ax.seamOnly:true)&&(rows>1?ay.seamOnly:true);
      if(singleAxis&&lines===1&&!seamOnly)continue;
-     const minSingle=seamOnly?3.2:3.4;
+     const minSingle=seamOnly?3.2:2.9;
      if(singleAxis&&totalScore<minSingle)continue;
      if(!best||totalScore>best.score){
        best={cols,rows,label,score:totalScore,xCuts:ax.cuts,yCuts:ay.cuts,xGaps:ax.gaps,yGaps:ay.gaps,outer:[x0,y0,x1,y1]};
