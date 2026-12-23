@@ -244,12 +244,19 @@ const gridSplitter=(()=>{
    let top=scan({max:maxY,end:h-1},sampleRow(1),rowMatch,1);
    let bottom=scan({max:maxY,end:h-1},sampleRow(h-2),rowMatch,-1);
 
-   if(left<w*.018)left=0;if(right<w*.018)right=0;
-   if(top<h*.018)top=0;if(bottom<h*.018)bottom=0;
+   const activeSides=(left>=3?1:0)+(right>=3?1:0)+(top>=3?1:0)+(bottom>=3?1:0);
+   if(activeSides>=2){
+     // 四周细白框 / 对称细边框（>=3px 即可裁掉）
+     if(left<3)left=0;if(right<3)right=0;if(top<3)top=0;if(bottom<3)bottom=0;
+   }else{
+     if(left<w*.018)left=0;if(right<w*.018)right=0;
+     if(top<h*.018)top=0;if(bottom<h*.018)bottom=0;
+   }
    const nw=w-left-right,nh=h-top-bottom;
    if(nw<w*.24||nh<h*.24)return null;
    const removed=1-(nw*nh)/(w*h);
-   if(removed<.05)return null;
+   const minRemoved=activeSides>=2?.012:.05;
+   if(removed<minRemoved)return null;
    return [left,top,right,bottom];
  }
 
