@@ -1277,7 +1277,7 @@ const inspirationVault = (() => {
         const nextId = lbIdx < items.length - 1 ? items[lbIdx + 1].id : '';
         return `
           <div class="v-lightbox" data-vact="closeLightbox">
-            <div class="v-lb-box" onclick="event.stopPropagation()">
+            <div class="v-lb-box">
               <div class="v-lb-top">
                 <b>${esc(cur.title || '灵感预览')} (${lbIdx + 1} / ${items.length})</b>
                 <span>@${esc(cur.author || '未知')}${cur.analysis ? ` · 光比 ${esc(cur.analysis.ratio)} · ${esc(cur.analysis.lightCat)} · ${esc(cur.analysis.colorCat)}` : ''}</span>
@@ -1399,7 +1399,12 @@ const inspirationVault = (() => {
       else if (act === 'qStop') queueAction('stop');
       else if (act === 'qClear') queueAction('clear-logs');
       else if (act === 'openLightbox' && val) { state.lightboxId = val; render(); }
-      else if (act === 'closeLightbox') { state.lightboxId = null; render(); }
+      else if (act === 'closeLightbox') {
+        if (!btn.classList.contains('v-lightbox') || e.target === btn) {
+          state.lightboxId = null;
+          render();
+        }
+      }
       else if (act === 'expBackup') exportVault('backup');
       else if (act === 'expHtml') exportVault('html');
       else if (act === 'expFolders') exportVault('folders');
