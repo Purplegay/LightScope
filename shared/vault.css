@@ -64,9 +64,9 @@
 .v-tags .t-color{background:rgba(255,148,96,.15);color:#ffc29b;border:1px solid rgba(255,148,96,.28)}
 .v-pal{display:flex;height:7px;border-radius:4px;overflow:hidden;gap:2px}
 .v-pal i{flex:1;display:block}
-.v-card-ops{display:flex;gap:5px;margin-top:auto;padding-top:4px}
-.v-card-ops button{flex:1;height:28px;padding:0 6px;font-size:11.5px;border-radius:7px}
-.v-card-ops button.danger{flex:0 0 28px;color:#ff8ea0}
+.v-card-ops{display:flex;flex-wrap:wrap;gap:4px;margin-top:auto;padding-top:4px}
+.v-card-ops button{flex:1 1 auto;min-width:0;height:27px;padding:0 5px;font-size:11px;border-radius:7px;white-space:nowrap}
+.v-card-ops button.danger{flex:0 0 27px;padding:0;color:#ff8ea0}
 .v-empty{text-align:center;padding:72px 24px;color:#8ea8cf}
 .v-empty h3{margin:0 0 8px;color:#dceaff;font-size:17px}
 .v-empty p{margin:0 auto;max-width:520px;line-height:1.7;font-size:13px}

@@ -994,10 +994,10 @@ const inspirationVault = (() => {
               <div class="v-card-meta"><span>@${esc(lead.author || '未知')}</span>${a ? `<span>光比 ${esc(a.ratio)}</span>` : '<span>分析中…</span>'}</div>
               ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
               <div class="v-card-ops">
-                <button data-vact="openGroup" data-val="${esc(gid)}">展开同组</button>
-                <button data-vact="splitItem" data-val="${esc(lead.id)}" title="自动去边或将九宫格/拼图拆成多份存入收藏夹">拆图/去边</button>
-                <button data-vact="toLight" data-val="${esc(lead.id)}">布光拆解</button>
-                <button data-vact="groupToRef" data-val="${esc(gid)}">整组仿色 B</button>
+                <button data-vact="openGroup" data-val="${esc(gid)}" title="展开查看同组全部素材">展开</button>
+                <button data-vact="splitItem" data-val="${esc(lead.id)}" title="自动去边或将九宫格/拼图拆成多份存入收藏夹">拆图</button>
+                <button data-vact="toLight" data-val="${esc(lead.id)}" title="送入布光拆解">布光</button>
+                <button data-vact="groupToRef" data-val="${esc(gid)}" title="整组设为仿色参考 B">仿色B</button>
                 <button class="danger" data-vact="delGroup" data-val="${esc(gid)}" title="删除整组">×</button>
               </div>
             </div>
@@ -1040,9 +1040,9 @@ const inspirationVault = (() => {
               <div class="v-card-meta"><span>@${esc(it.author || '未知')}</span>${a ? `<span>光比 ${esc(a.ratio)} · 亮度 ${a.avgLuma}</span>` : '<span>分析中…</span>'}</div>
               ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
               <div class="v-card-ops">
-                <button class="main" data-vact="toLight" data-val="${esc(it.id)}">布光拆解</button>
-                <button data-vact="toRef" data-val="${esc(it.id)}">仿色参考 B</button>
-                <button data-vact="splitItem" data-val="${esc(it.id)}" title="自动去白/黑边或将九宫格拆成多份存库">拆图/去边</button>
+                <button class="main" data-vact="toLight" data-val="${esc(it.id)}" title="送入布光拆解">布光</button>
+                <button data-vact="toRef" data-val="${esc(it.id)}" title="设为仿色参考 B">仿色B</button>
+                <button data-vact="splitItem" data-val="${esc(it.id)}" title="自动去白/黑边或将九宫格拆成多份存库">拆图</button>
                 <button class="danger" data-vact="delItem" data-val="${esc(it.id)}" title="删除">×</button>
               </div>
             </div>
