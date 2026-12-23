@@ -347,11 +347,16 @@
   scanDom();
   checkPing();
   pingTimer = setInterval(() => {
-    if (location.pathname !== lastChatPath) {
-      lastChatPath = location.pathname;
+    const curPath = location.pathname;
+    if (curPath !== lastChatPath) {
+      const bothChats = /^\/chat\/\d+/.test(lastChatPath) && /^\/chat\/\d+/.test(curPath);
+      lastChatPath = curPath;
       lastGroup = detectGroupName();
-      discovered.clear();
-      updatePanel();
+      // 仅当真正从一个群 /chat/A 切换到另一个群 /chat/B 时才清空，SPA 初次进入 /chat/A 绝不清空
+      if (bothChats) {
+        discovered.clear();
+        updatePanel();
+      }
     }
     checkPing();
   }, 4000);

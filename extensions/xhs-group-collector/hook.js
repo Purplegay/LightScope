@@ -38,7 +38,8 @@
       obj.cover?.url_default, obj.cover?.urlDefault, obj.cover?.url, obj.cover?.info_list?.[0]?.url,
       obj.image_list?.[0]?.url_default, obj.image_list?.[0]?.urlDefault, obj.image_list?.[0]?.url,
       obj.imageList?.[0]?.urlDefault, obj.imageList?.[0]?.url,
-      obj.cover_url, obj.coverUrl, obj.img, obj.image, obj.pic, obj.thumb
+      obj.cover_url, obj.coverUrl, obj.imgUrl, obj.img_url, obj.picUrl, obj.pic_url,
+      obj.thumbUrl, obj.thumb_url, obj.img, obj.image, obj.pic, obj.thumb
     ];
     for (const u of candidates) {
       if (typeof u === 'string' && /^https?:\/\/.+xhscdn\.com/i.test(u) && !/avatar|picasso-static\/fe-platform/i.test(u)) return u;
@@ -65,22 +66,21 @@
       if (hit) { directUrl = hit; break; }
     }
 
+    const cover = pickCover(obj);
+    const title = String(obj.title || obj.display_title || obj.note_title || obj.desc || '').slice(0, 80);
+    const author = String(obj.user?.nickname || obj.author?.nickname || obj.user_info?.nickname || obj.nickname || obj.author_name || '').slice(0, 40);
     const explicitId = obj.note_id || obj.noteId || obj.item_id || obj.itemId;
     const token = obj.xsec_token || obj.xsecToken || '';
     const hasNoteShape = !!(
-      explicitId || token || directUrl ||
+      explicitId || token || directUrl || cover ||
       obj.note_card || obj.noteCard ||
       obj.image_list || obj.imageList ||
       obj.display_title || obj.note_title ||
-      (obj.cover && (obj.title || obj.desc || obj.type === 'normal' || obj.type === 'video'))
+      (title && (obj.type === 'normal' || obj.type === 'video' || obj.user || obj.author || obj.nickname))
     );
     const id = isHex24(explicitId) ? explicitId
       : (hasNoteShape && isHex24(obj.target_id || obj.targetId) ? (obj.target_id || obj.targetId)
         : (hasNoteShape && isHex24(obj.id) ? obj.id : ''));
-
-    const title = String(obj.title || obj.display_title || obj.note_title || obj.desc || '').slice(0, 80);
-    const author = String(obj.user?.nickname || obj.author?.nickname || obj.user_info?.nickname || obj.nickname || obj.author_name || '').slice(0, 40);
-    const cover = pickCover(obj);
 
     if (directUrl) {
       out.push({ id: id ? id.toLowerCase() : directUrl, url: directUrl, title, author, cover });
@@ -113,13 +113,20 @@
 
   function inspectText(text, apiUrl = '') {
     if (!isChatContext() || isIgnoredApiUrl(apiUrl)) return;
-    if (!text || text.length < 24 || (!text.includes('note') && !text.includes('item') && !text.includes('xsec') && !text.includes('xhsdiscover') && !text.includes('explore/'))) return;
+    if (!text || text.length < 24 || text.length > 1500000) return;
+    if (!text.includes('note') && !text.includes('item') && !text.includes('xsec') && !text.includes('xhsdiscover') && !text.includes('explore/') && !text.includes('xhscdn')) return;
+    const found = [];
     try {
       const data = JSON.parse(text);
-      const found = [];
       scanObject(data, found, 0);
-      emitNotes(found);
-    } catch {}
+    } catch {
+      // 非标准 JSON（如二进制 WebSocket 帧解出的可读文本）：直接正则提取跳转链接
+      for (const m of text.matchAll(/(?:https?:\/\/(?:www\.)?xiaohongshu\.com\/(?:explore|discovery\/item)\/[a-f0-9]{24}[^\s"'<>\\\x00-\x1f]*|xhsdiscover:\/\/(?:item|note)\/[a-f0-9]{24}[^\s"'<>\\\x00-\x1f]*)/gi)) {
+        const u = extractNoteUrlFromString(m[0]);
+        if (u) found.push({ id: u, url: u, title: '', author: '', cover: '' });
+      }
+    }
+    emitNotes(found);
   }
 
   // 深度扫描右侧聊天窗口已渲染的卡片（同时兼容 Vue 3 / Vue 2 / React Fiber / DOM dataset）
@@ -226,15 +233,17 @@
     };
   }
 
-  // 2. Fetch 旁路
+  // 2. Fetch 旁路（不强限 content-type，兼容所有 JSON / 文本 IM 响应）
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (...args) {
       const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0]?.url || '');
       const resp = await origFetch.apply(this, args);
       try {
-        const ct = resp.headers?.get('content-type') || '';
-        if (ct.includes('json')) resp.clone().text().then(t => inspectText(t, reqUrl)).catch(() => {});
+        const ct = (resp.headers?.get('content-type') || '').toLowerCase();
+        if (!ct || ct.includes('json') || ct.includes('text')) {
+          resp.clone().text().then(t => inspectText(t, reqUrl)).catch(() => {});
+        }
       } catch {}
       return resp;
     };
@@ -254,13 +263,18 @@
     return origSend.apply(this, args);
   };
 
-  // 4. WebSocket 只读旁路
+  // 4. WebSocket 只读旁路（同时兼容文本帧与二进制 ArrayBuffer / Blob 帧）
   const OrigWS = window.WebSocket;
+  const decoder = new TextDecoder('utf-8', { fatal: false });
   if (typeof OrigWS === 'function') {
     window.WebSocket = function (...args) {
       const ws = new OrigWS(...args);
       ws.addEventListener('message', ev => {
-        try { if (typeof ev.data === 'string') inspectText(ev.data, 'ws'); } catch {}
+        try {
+          if (typeof ev.data === 'string') inspectText(ev.data, 'ws');
+          else if (ev.data instanceof ArrayBuffer) inspectText(decoder.decode(ev.data), 'ws');
+          else if (ev.data instanceof Blob) ev.data.arrayBuffer().then(b => inspectText(decoder.decode(b), 'ws')).catch(() => {});
+        } catch {}
       });
       return ws;
     };
