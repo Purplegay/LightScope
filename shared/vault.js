@@ -679,6 +679,147 @@ const inspirationVault = (() => {
     }
   }
 
+  async function decodeToImageData(url) {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = url;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const data = ctx.getImageData(0, 0, c.width, c.height);
+    c.width = 1;
+    return data;
+  }
+
+  function imageDataToJpeg(imgData, quality = 0.93) {
+    const c = document.createElement('canvas');
+    c.width = imgData.width; c.height = imgData.height;
+    c.getContext('2d').putImageData(imgData, 0, 0);
+    const url = c.toDataURL('image/jpeg', quality);
+    c.width = 1;
+    return url;
+  }
+
+  function cropImageData(imgData, [left, top, right, bottom]) {
+    const nw = Math.max(1, imgData.width - left - right);
+    const nh = Math.max(1, imgData.height - top - bottom);
+    const src = imageCanvas(imgData);
+    const c = document.createElement('canvas');
+    c.width = nw; c.height = nh;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(src, left, top, nw, nh, 0, 0, nw, nh);
+    const out = ctx.getImageData(0, 0, nw, nh);
+    src.width = 1; c.width = 1;
+    return out;
+  }
+
+  async function processVaultItemSplit(item, { interactive = true, replaceOriginal = true } = {}) {
+    if (typeof gridSplitter === 'undefined') { toast('拆图模块未加载'); return { changed: false }; }
+    const raw = await decodeToImageData(mediaUrl(item.file));
+    const border = gridSplitter.detectBorder(raw);
+    const trimmed = border ? cropImageData(raw, border) : raw;
+    let det = gridSplitter.detect(trimmed);
+
+    if (!border && !det) {
+      if (!interactive) return { changed: false };
+      const manual = prompt('未自动检测到白边/黑边或标准拼图。\n如需强制拆图，请输入网格（如 3x3、2x2、2x3、1x3），留空取消：', '');
+      if (!manual || !/^\s*[1-4]\s*[xX×]\s*[1-4]\s*$/.test(manual)) return { changed: false };
+      const [cols, rows] = manual.trim().split(/[xX×]/).map(Number);
+      if (cols * rows <= 1) return { changed: false };
+      det = { cols, rows, label: `${cols}×${rows}` };
+    }
+
+    const outputs = det
+      ? gridSplitter.sliceImage(trimmed, gridSplitter.buildRects(trimmed, det.cols, det.rows, det.xCuts ? det : null))
+      : [trimmed];
+
+    const baseTitle = (item.title || '灵感素材').replace(/\s*\(\d+\/\d+\)\s*$/, '');
+    const files = outputs.map((im, idx) => ({
+      name: `${item.id}_${idx + 1}.jpg`,
+      dataUrl: imageDataToJpeg(im, 0.93),
+      analysis: classifyImageData(im)
+    }));
+
+    const r = await fetch(apiBase() + 'ingest-local', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: det ? `${baseTitle} (${det.cols}×${det.rows}拆分)` : baseTitle,
+        author: item.author || '未知作者',
+        platform: item.platform || 'local',
+        sourceUrl: item.sourceUrl || '',
+        collection: item.collection || '',
+        groupId: det ? '' : item.groupId,
+        files
+      })
+    });
+    const res = await r.json();
+    if (!r.ok || !res.ok) throw Error(res.error || '保存拆分结果失败');
+
+    if (replaceOriginal) {
+      await fetch(apiBase() + 'delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id })
+      });
+    }
+    return { changed: true, added: res.added || files.length, label: det ? `${det.cols}×${det.rows} 拆成 ${files.length} 张` : '自动去边' };
+  }
+
+  async function splitVaultItem(id) {
+    const item = state.items.find(x => x.id === id);
+    if (!item) return;
+    state.busy = true;
+    state.statusText = `正在分析「${item.title}」的留边与拼图网格…`;
+    render();
+    try {
+      const r = await processVaultItemSplit(item, { interactive: true, replaceOriginal: true });
+      if (r.changed) {
+        await loadList();
+        state.statusText = `已完成：${r.label}，已存为独立收藏素材`;
+        toast(`已完成：${r.label}`);
+      } else {
+        state.statusText = '';
+      }
+    } catch (e) {
+      toast('拆图/去边失败：' + e.message);
+      state.statusText = '拆图失败：' + e.message;
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
+  async function batchSplitAndTrim() {
+    const list = filteredItems();
+    if (!list.length) { toast('当前筛选范围没有可整理的素材'); return; }
+    if (!confirm(`将扫描当前筛选的 ${list.length} 张收藏图：\n• 自动裁掉四周白边/黑边\n• 自动将九宫格/四宫格拆成多份独立单图并替换原拼图\n确定开始？`)) return;
+    state.busy = true;
+    let processed = 0, splitCnt = 0, trimCnt = 0, newTotal = 0;
+    try {
+      for (const it of list) {
+        processed++;
+        state.statusText = `正在批量检测去边/拆图 ${processed} / ${list.length}：${it.title || it.id}…`;
+        render();
+        try {
+          const r = await processVaultItemSplit(it, { interactive: false, replaceOriginal: true });
+          if (r.changed) {
+            newTotal += r.added;
+            if (r.added > 1) splitCnt++; else trimCnt++;
+          }
+        } catch {}
+      }
+      await loadList();
+      state.statusText = `批量整理完成：拆图 ${splitCnt} 张、去边 ${trimCnt} 张，共生成 ${newTotal} 份干净单图`;
+      toast(`批量整理完成：拆图 ${splitCnt} 张、去边 ${trimCnt} 张`);
+    } finally {
+      state.busy = false;
+      render();
+    }
+  }
+
   async function addCollection() {
     const name = prompt('新建灵感合集名称（如：人像侧逆光、日系胶片）');
     if (!name || !name.trim()) return;
@@ -846,6 +987,7 @@ const inspirationVault = (() => {
               ${a ? `<div class="v-tags"><span class="t-light">${esc(a.lightCat)}</span><span class="t-color">${esc(a.colorCat)}</span></div><div class="v-pal">${pal}</div>` : ''}
               <div class="v-card-ops">
                 <button data-vact="openGroup" data-val="${esc(gid)}">展开同组</button>
+                <button data-vact="splitItem" data-val="${esc(lead.id)}" title="自动去边或将九宫格/拼图拆成多份存入收藏夹">拆图/去边</button>
                 <button data-vact="toLight" data-val="${esc(lead.id)}">布光拆解</button>
                 <button data-vact="groupToRef" data-val="${esc(gid)}">整组仿色 B</button>
                 <button class="danger" data-vact="delGroup" data-val="${esc(gid)}" title="删除整组">×</button>
@@ -872,6 +1014,7 @@ const inspirationVault = (() => {
               <div class="v-card-ops">
                 <button class="main" data-vact="toLight" data-val="${esc(it.id)}">布光拆解</button>
                 <button data-vact="toRef" data-val="${esc(it.id)}">仿色参考 B</button>
+                <button data-vact="splitItem" data-val="${esc(it.id)}" title="自动去白/黑边或将九宫格拆成多份存库">拆图/去边</button>
                 <button class="danger" data-vact="delItem" data-val="${esc(it.id)}" title="删除">×</button>
               </div>
             </div>
@@ -1056,6 +1199,7 @@ const inspirationVault = (() => {
           <button type="button" data-vact="pickLocal" ${state.busy ? 'disabled' : ''}>导入图/视频</button>
           <button type="button" data-vact="saveCur" ${state.busy ? 'disabled' : ''}>收入当前照片</button>
           <button type="button" class="v-ck-btn${state.showAuto ? ' active' : ''}" data-vact="toggleAuto">${activeLinksCount ? `<i class="v-dot on"></i> 解析中 (${activeLinksCount})` : pendingLinksCount ? `<i class="v-dot on"></i> 链接列表 (${pendingLinksCount})` : `链接列表 (${state.links.length})`}</button>
+          <button type="button" data-vact="batchClean" ${state.busy ? 'disabled' : ''} title="批量扫描当前收藏，自动去白/黑边并把九宫格拆成多份存库">一键拆图/去边</button>
           <button type="button" class="v-ck-btn${state.showTransfer ? ' active' : ''}" data-vact="toggleTransfer">跨端导出/导入</button>
           <button type="button" class="v-ck-btn" data-vact="toggleCk">${ckDot('xhs')}${ckDot('bilibili')}${ckDot('douyin')} 登录态</button>
         </div>
@@ -1198,6 +1342,8 @@ const inspirationVault = (() => {
       else if (act === 'groupToRef') { const grp = state.items.filter(x => x.groupId === val); if (grp.length) sendToStudio(grp, true); }
       else if (act === 'delItem') deleteTarget({ id: val });
       else if (act === 'delGroup') deleteTarget({ groupId: val });
+      else if (act === 'splitItem') splitVaultItem(val);
+      else if (act === 'batchClean') batchSplitAndTrim();
       else if (act === 'pvToggle' && state.preview) {
         const s = state.preview.selected;
         if (s.has(val)) s.delete(val); else s.add(val);
