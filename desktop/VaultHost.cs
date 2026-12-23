@@ -847,11 +847,27 @@ sealed partial class VaultHost : IDisposable {
             } catch { }
         }
         if (imgs.Count == 0 && videoUrl == null) {
-            var fallback = ExtractFromHtml("xhs", finalUrl, "https://www.xiaohongshu.com/", html);
-            if (fallback.ImageUrls.Count > 0) return fallback;
-            throw new InvalidOperationException("未解析到小红书图片或视频，请在「平台登录态」配置小红书浏览器 Cookie 后重试。");
+            // 小红书页面若 __INITIAL_STATE__ 中无任何笔记图片与视频，禁止回退抓通用 <img>（否则会抓到小红书 Logo / 404 图标）
+            throw new InvalidOperationException("该小红书链接不含有效图片或视频（可能为纯文本、缺少 xsec_token 或页面已失效）");
+        }
+        imgs = imgs.Where(u => !IsJunkMediaUrl(u)).Distinct().ToList();
+        if (imgs.Count == 0 && videoUrl == null) {
+            throw new InvalidOperationException("已排除小红书站点图标/占位图，无有效内容图片。");
         }
         return new ParsedPost("xhs", finalUrl, "https://www.xiaohongshu.com/", title, author, imgs, videoUrl);
+    }
+
+    static bool IsJunkMediaUrl(string url) {
+        if (string.IsNullOrWhiteSpace(url)) return true;
+        return Regex.IsMatch(url, @"(?:picasso-static|fe-platform|/logo|favicon|avatar|404|not[_-]?found|placeholder|blank\.gif|\.svg(\?|$))", RegexOptions.IgnoreCase);
+    }
+
+    static bool IsInvalidPageTitle(string? title) {
+        if (string.IsNullOrWhiteSpace(title)) return false;
+        return title.Contains("你访问的页面不见了", StringComparison.Ordinal)
+            || title.Contains("当前笔记暂时无法浏览", StringComparison.Ordinal)
+            || title.Contains("该笔记已删除", StringComparison.Ordinal)
+            || title.Contains("页面不存在", StringComparison.Ordinal);
     }
 
     async Task<ParsedPost> ParseDouyinAsync(string url, string cookie, CancellationToken ct) {

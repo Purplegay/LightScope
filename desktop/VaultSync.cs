@@ -599,6 +599,7 @@ sealed partial class VaultHost {
         string cookie = !string.IsNullOrEmpty(task.CookieOverride) ? task.CookieOverride
             : (cookies.TryGetValue(platform, out var ck) ? ck : "");
 
+        var fbClean = task.FallbackImages.Where(u => !IsJunkMediaUrl(u)).Distinct().ToList();
         ParsedPost post;
         try {
             post = platform switch {
@@ -607,11 +608,15 @@ sealed partial class VaultHost {
                 "douyin" => await ParseDouyinAsync(task.Url, cookie, ct),
                 _ => await ParseGenericImageOrPageAsync(task.Url, cookie, ct)
             };
-        } catch (Exception) when (task.FallbackImages.Count > 0) {
+        } catch (Exception) when (fbClean.Count > 0) {
             post = new ParsedPost(platform, task.Url, platform == "xhs" ? "https://www.xiaohongshu.com/" : task.Url,
                 string.IsNullOrWhiteSpace(task.FallbackTitle) ? "群聊分享笔记" : task.FallbackTitle,
                 string.IsNullOrWhiteSpace(task.FallbackAuthor) ? "小红书作者" : task.FallbackAuthor,
-                task.FallbackImages, null);
+                fbClean, null);
+        }
+
+        if (IsInvalidPageTitle(post.Title)) {
+            throw new InvalidOperationException("已排除失效页面：" + post.Title);
         }
 
         string title = !string.IsNullOrWhiteSpace(post.Title) && post.Title != "小红书笔记" && post.Title != "网页灵感"
@@ -624,11 +629,12 @@ sealed partial class VaultHost {
         var savedItems = new List<JsonObject>();
 
         int imgIdx = 1;
-        var distinctImgs = post.ImageUrls.Distinct().Take(12).ToList();
+        var distinctImgs = post.ImageUrls.Where(u => !IsJunkMediaUrl(u)).Distinct().Take(12).ToList();
         foreach (var imgUrl in distinctImgs) {
             try {
                 var (bytes, ext) = await DownloadBytesAsync(imgUrl, post.Referer, cookie, ct);
-                if (bytes.Length < 1024) continue;
+                // 排除极小占位图 / 图标（< 6KB）
+                if (bytes.Length < 6144) continue;
                 string id = "i_" + NewId();
                 string file = id + ext;
                 await File.WriteAllBytesAsync(Path.Combine(mediaDir, file), bytes, ct);
